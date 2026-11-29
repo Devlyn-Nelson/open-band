@@ -2,6 +2,18 @@ use super::*;
 use bevy::input::mouse::MouseWheel;
 
 const STAFF_SPACING: f32 = 18.0;
+
+/// Staff lanes are followed by separately spaced span-color lines. AI_CODE
+fn percussion_line_y(lane_count: usize, line: usize) -> f32 {
+    let offset = if line >= lane_count { line + 1 } else { line };
+    STAFF_Y + (lane_count.saturating_sub(1) as f32 / 2.0 - offset as f32) * STAFF_SPACING
+}
+
+/// Find the percussion line under a pointer without making the span gap clickable. AI_CODE
+fn percussion_line_at(lane_count: usize, span_count: usize, y: f32) -> Option<usize> {
+    (0..lane_count + span_count)
+        .find(|line| (y - percussion_line_y(lane_count, *line)).abs() <= STAFF_SPACING / 2.0)
+}
 const STAFF_Y: f32 = -90.0;
 const STAFF_MARGIN: f32 = 48.0;
 
@@ -330,7 +342,12 @@ fn engraving_labels(
         let Some(x) = viewport.x_at(symbol.start) else {
             continue;
         };
-        let y = staff_y(symbol.staff, symbol.voice);
+        let y = if percussion {
+            super::tab::tab_lane_for_symbol(track, symbol)
+                .map_or(STAFF_Y, |line| percussion_line_y(track.kit.as_ref().map_or(0, |kit| kit.lanes), line))
+        } else {
+            staff_y(symbol.staff, symbol.voice)
+        };
         match &symbol.kind {
             NotationSymbolKind::Pitched { pitch, spelling } => {
                 let (step, accidental) = pitch_step(*pitch, spelling.as_ref());
@@ -1037,12 +1054,25 @@ pub(crate) fn sheet_view_system(
         return;
     };
     let percussion = track.kind == InstrumentKind::Percussion;
+    let percussion_kit = track.kit.clone();
     let mut layout = layout_track(&document.chart, track);
     layout.measures = measures(
         &document.chart,
         viewport.start.saturating_add(viewport.span),
     );
     let mut labels_data = engraving_labels(track, &layout, viewport, percussion);
+    if let Some(kit) = track.kit.as_ref().filter(|_| percussion) {
+        let total = kit.lanes + super::tab::percussion_span_colors(kit).len();
+        for line in 0..total {
+            let name = super::tab::percussion_piece(kit, line, super::tab::selected_percussion_symbol(kit, &tools))
+                .map_or("N/A", |index| kit.pieces[index].name.as_str());
+            labels_data.push(EngravingLabel {
+                text: name.into(), x: viewport.left - 60.0,
+                y: percussion_line_y(kit.lanes, line), color: Color::srgb(0.92, 0.94, 0.88),
+                tab_end: None, articulation_overlay: false, symbol: None,
+            });
+        }
+    }
     let reference_rows = super::references::reference_rows(&document, viewport.start, viewport.span);
     let reference_top = super::references::reference_row_y(STAFF_Y + EDIT_HEIGHT, 0, reference_rows.len());
     let reference_bottom = super::references::reference_row_y(STAFF_Y + EDIT_HEIGHT,
@@ -1092,9 +1122,7 @@ pub(crate) fn sheet_view_system(
         .map_or(0, |tuning| tuning.strings.len());
     let staff_base_y = |staff: u8| sheet_staff_y(staff, string_count);
     let note_y = |staff: u8, _voice: u8| staff_base_y(staff);
-    let line_y = |lane: usize| {
-        STAFF_Y + (lane_count.saturating_sub(1) as f32 / 2.0 - lane as f32) * STAFF_SPACING
-    };
+    let line_y = |lane: usize| percussion_line_y(lane_count, lane);
     let chord_head_offset = |index: usize| {
         let Some(symbol) = layout.symbols.get(index) else {
             return 0.0;
@@ -1132,7 +1160,8 @@ pub(crate) fn sheet_view_system(
             .unwrap_or(0.0)
     };
     if percussion {
-        for line in 0..lane_count {
+        let span_count = percussion_kit.as_ref().map_or(0, |kit| super::tab::percussion_span_colors(kit).len());
+        for line in 0..lane_count + span_count {
             let y = line_y(line);
             gizmos.line_2d(
                 Vec2::new(viewport.left, y),
@@ -1367,7 +1396,7 @@ pub(crate) fn sheet_view_system(
                 let (step, _) = pitch_step(*pitch, spelling.as_ref());
                 step_y(step, clef) + note_y(symbol.staff, symbol.voice) - STAFF_Y
             }
-            NotationSymbolKind::Percussion { lane, .. } => lane.map_or(STAFF_Y, line_y),
+            NotationSymbolKind::Percussion { .. } => super::tab::tab_lane_for_symbol(track, symbol).map_or(STAFF_Y, line_y),
             NotationSymbolKind::Rest => continue,
         };
         if y.abs() > window.height() / 2.0 - 12.0 {
@@ -1402,13 +1431,6 @@ pub(crate) fn sheet_view_system(
                     Vec2::new(x + 5.0, y - 5.0),
                     note_color,
                 );
-                if lane_span.is_some() {
-                    gizmos.line_2d(
-                        Vec2::new(x, STAFF_Y + STAFF_SPACING * 2.0),
-                        Vec2::new(x, STAFF_Y - STAFF_SPACING * 2.0),
-                        note_color,
-                    );
-                }
             }
             NotationSymbolKind::Percussion {
                 symbol: Some(mark), ..
@@ -1475,7 +1497,7 @@ pub(crate) fn sheet_view_system(
                 let (step, _) = pitch_step(*pitch, spelling.as_ref());
                 step_y(step, clef) + note_y(symbol.staff, symbol.voice) - STAFF_Y
             }
-            NotationSymbolKind::Percussion { lane, .. } => lane.map_or(STAFF_Y, line_y),
+            NotationSymbolKind::Percussion { .. } => super::tab::tab_lane_for_symbol(track, symbol).map_or(STAFF_Y, line_y),
             NotationSymbolKind::Rest => return None,
         };
         Some(Vec2::new(x, y))
@@ -1716,12 +1738,14 @@ pub(crate) fn sheet_view_system(
             );
         }
     }
+    if !control && keyboard.just_pressed(KeyCode::KeyP) && percussion {
+        super::tab::cycle_percussion_symbol(&document, &mut tools);
+    }
     for (source, position) in &noteheads {
         if selected.contains(source) {
             gizmos.circle_2d(*position, 10.0, Color::srgb(0.95, 0.73, 0.22));
         }
     }
-    let piece_count = track.kit.as_ref().map_or(0, |kit| kit.pieces.len());
     for (source, position) in &noteheads {
         if let Some(event) = super::editor_source_event(track, *source)
             && let Some(tick) = super::bulk::move_preview_tick(&document, *source, event.start)
@@ -1804,11 +1828,6 @@ pub(crate) fn sheet_view_system(
             Some(DynamicLevel::Fff) => None,
         };
     }
-    if keyboard.just_pressed(KeyCode::KeyP) && percussion {
-        if piece_count > 0 {
-            tools.piece_index = (tools.piece_index + 1) % piece_count;
-        }
-    }
     if keyboard.just_pressed(KeyCode::KeyA) {
         tools.articulation = match tools.articulation {
             None => Some(Articulation::Staccato),
@@ -1833,15 +1852,10 @@ pub(crate) fn sheet_view_system(
         if let Some(tick) = viewport.tick_at(position.x) {
             let snapped = snap_sheet_tick(&document.chart, tick, settings.sheet_beat_divisions);
             if let Some(x) = viewport.x_at(snapped) {
-                if percussion && lane_count > 0 {
-                    let lane = ((lane_count.saturating_sub(1) as f32 / 2.0)
-                        - (position.y - STAFF_Y) / STAFF_SPACING)
-                        .round() as isize;
-                    if lane >= 0
-                        && (lane as usize) < lane_count
-                        && (position.y - line_y(lane as usize)).abs() <= STAFF_SPACING / 2.0
-                    {
-                        gizmos.circle_2d(Vec2::new(x, line_y(lane as usize)), 8.0, cursor_color);
+                if percussion {
+                    let span_count = percussion_kit.as_ref().map_or(0, |kit| super::tab::percussion_span_colors(kit).len());
+                    if let Some(lane) = percussion_line_at(lane_count, span_count, position.y) {
+                        gizmos.circle_2d(Vec2::new(x, line_y(lane)), 8.0, cursor_color);
                         if mouse.just_pressed(MouseButton::Left) {
                             if tools.rest {
                                 sheet_edit_spelled_pitch_at_tick(
@@ -1852,12 +1866,13 @@ pub(crate) fn sheet_view_system(
                                     &tools,
                                 );
                             } else {
-                                sheet_edit_percussion_at_tick(
-                                    &mut document,
-                                    snapped,
-                                    lane as usize,
-                                    &tools,
-                                );
+                                let piece = percussion_kit.as_ref().and_then(|kit|
+                                    super::tab::percussion_piece(kit, lane, super::tab::selected_percussion_symbol(kit, &tools)));
+                                if let Some(index) = piece {
+                                    super::sheet_edit_percussion_piece_at_tick(&mut document, snapped, lane, &tools, index);
+                                } else {
+                                    document.status = format!("No unique percussion piece assigned to line {}", lane + 1);
+                                }
                             }
                         }
                     }
@@ -1899,6 +1914,19 @@ pub(crate) fn sheet_view_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Span lines stay below the staff and hit-testing leaves the gap unselectable. AI_CODE
+    #[test]
+    fn percussion_span_line_positions_and_hit_testing() {
+        let lanes = 4;
+        assert!(percussion_line_y(lanes, lanes) < percussion_line_y(lanes, lanes - 1) - STAFF_SPACING);
+        for line in 0..lanes + 2 {
+            assert_eq!(percussion_line_at(lanes, 2, percussion_line_y(lanes, line)), Some(line));
+        }
+        let gap = (percussion_line_y(lanes, lanes - 1) + percussion_line_y(lanes, lanes)) / 2.0;
+        assert_eq!(percussion_line_at(lanes, 2, gap), None);
+        assert_eq!(percussion_line_at(lanes, 0, percussion_line_y(lanes, lanes)), None);
+    }
 
     /// Slide strokes follow the notehead centreline and stop clear of each head. AI_CODE
     #[test]

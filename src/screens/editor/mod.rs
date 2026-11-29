@@ -353,7 +353,7 @@ pub(crate) struct SheetTools {
     pub(crate) dynamic: Option<DynamicLevel>,
     pub(crate) articulation: Option<Articulation>,
     pub(crate) piece_index: usize,
-    pub(crate) tab_percussion_symbol: Option<String>,
+    pub(crate) percussion_symbol: Option<String>,
     pub(crate) slur: bool,
     pub(crate) slur_anchor: Option<String>,
     pub(crate) slide: bool,
@@ -421,7 +421,7 @@ impl Default for SheetTools {
             dynamic: None,
             articulation: None,
             piece_index: 0,
-            tab_percussion_symbol: None,
+            percussion_symbol: None,
             slur: false,
             slur_anchor: None,
             slide: false,
@@ -2626,14 +2626,7 @@ pub(crate) fn sheet_toolbar_input(
             };
         }
         SheetToolAction::Piece => {
-            if document.view_mode == EditorViewMode::Tab {
-                tab::cycle_percussion_symbol(&document, &mut tools);
-            } else if let Some(track) = document.chart.tracks.get(document.track_focus)
-                && let Some(kit) = track.kit.as_ref()
-                && !kit.pieces.is_empty()
-            {
-                tools.piece_index = (tools.piece_index + 1) % kit.pieces.len();
-            }
+            tab::cycle_percussion_symbol(&document, &mut tools);
         }
         SheetToolAction::Slur => {
             tools.slide = false;
@@ -2827,7 +2820,8 @@ pub(crate) fn sheet_toolbar_display(
             SheetToolAction::SheetDivisionUp => {
                 *text = Text::new(format!("DIV +  {}", settings.sheet_beat_divisions));
             }
-            SheetToolAction::Piece if document.view_mode == EditorViewMode::Tab => {
+            SheetToolAction::Piece if document.chart.tracks.get(document.track_focus)
+                .is_some_and(|track| track.kind == InstrumentKind::Percussion) => {
                 let name = document
                     .chart
                     .tracks
@@ -4155,15 +4149,15 @@ pub(crate) fn editor_tracks_display(
             InstrumentKind::Percussion => track
                 .kit
                 .as_ref()
-                .and_then(|kit| kit.pieces.get(tools.piece_index % kit.pieces.len().max(1)))
+                .and_then(|kit| tab::selected_percussion_symbol(kit, &tools))
                 .map_or_else(
-                    || "no piece".into(),
-                    |piece| format!("piece: {}", piece.name),
+                    || "symbol: N/A".into(),
+                    |symbol| format!("symbol: {symbol}"),
                 ),
             InstrumentKind::Voice => "voice".into(),
         });
         *text = Text::new(format!(
-            "{}  //  {}  |  {}  |  tick {}\nF1-F5: {:?}   F6 dots: {}   F7 triplet: {}   F8 rest: {}\nF9 tie: {}   F10: {}   F11 voice: {}   F12 dynamic: {:?}   A: {:?}\nP: percussion piece   PgUp/PgDn: track   Left/Right: time   V: view\n{}",
+            "{}  //  {}  |  {}  |  tick {}\nF1-F5: {:?}   F6 dots: {}   F7 triplet: {}   F8 rest: {}\nF9 tie: {}   F10: {}   F11 voice: {}   F12 dynamic: {:?}   A: {:?}\nP: percussion symbol   PgUp/PgDn: track   Left/Right: time   V: view\n{}",
             document.chart.title,
             name,
             detail,

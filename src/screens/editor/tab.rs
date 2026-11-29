@@ -316,13 +316,13 @@ fn duration_spelling(duration: u32, resolution: u32) -> (NoteValue, u8) {
 /// Resolve the string/lane occupied by a laid-out event for resize collision checks.
 ///
 /// AI_CODE
-fn tab_lane_for_symbol(track: &ChartTrack, symbol: &NotationSymbol) -> Option<usize> {
+pub(super) fn tab_lane_for_symbol(track: &ChartTrack, symbol: &NotationSymbol) -> Option<usize> {
     match &symbol.kind {
-        NotationSymbolKind::Percussion {
-            lane,
-            lane_span: Some(_),
-            ..
-        } => Some(usize::MAX),
+        NotationSymbolKind::Percussion { lane_span: Some(color), .. } => {
+            let kit = track.kit.as_ref()?;
+            percussion_span_colors(kit).iter().position(|candidate| *candidate == color)
+                .map(|index| kit.lanes + index)
+        }
         NotationSymbolKind::Percussion { lane, .. } => *lane,
         NotationSymbolKind::Pitched { .. } if track.kind == InstrumentKind::Voice => Some(0),
         NotationSymbolKind::Pitched { pitch, .. } => {
@@ -538,11 +538,11 @@ fn percussion_symbols(kit: &Kit) -> Vec<&str> {
 /// Resolve the selected symbol against the current kit, defaulting to its first symbol. AI_CODE
 pub(super) fn selected_percussion_symbol<'a>(kit: &'a Kit, tools: &SheetTools) -> Option<&'a str> {
     let symbols = percussion_symbols(kit);
-    symbols.iter().copied().find(|symbol| Some(*symbol) == tools.tab_percussion_symbol.as_deref())
+    symbols.iter().copied().find(|symbol| Some(*symbol) == tools.percussion_symbol.as_deref())
         .or_else(|| symbols.first().copied())
 }
 
-/// Advance the tab symbol selector without changing the sheet piece selection. AI_CODE
+/// Advance the percussion symbol selector for both editor views. AI_CODE
 pub(super) fn cycle_percussion_symbol(document: &EditorDocument, tools: &mut SheetTools) {
     let Some(kit) = document.chart.tracks.get(document.track_focus)
         .filter(|track| track.kind == InstrumentKind::Percussion)
@@ -551,16 +551,33 @@ pub(super) fn cycle_percussion_symbol(document: &EditorDocument, tools: &mut She
     if let Some(selected) = selected_percussion_symbol(kit, tools)
         && let Some(index) = symbols.iter().position(|symbol| *symbol == selected)
     {
-        tools.tab_percussion_symbol = Some(symbols[(index + 1) % symbols.len()].to_owned());
+        tools.percussion_symbol = Some(symbols[(index + 1) % symbols.len()].to_owned());
     }
 }
 
-/// Resolve exactly one piece; ambiguous assignments cannot be placed accidentally. AI_CODE
-fn tab_percussion_piece(kit: &Kit, lane: Option<usize>, symbol: Option<&str>) -> Option<usize> {
-    let mut matches = kit.pieces.iter().enumerate().filter(|(_, piece)| match lane {
-        Some(lane) => piece.lane == Some(lane) && piece.lane_span.is_none()
-            && symbol.is_some() && piece.symbol.as_deref() == symbol,
-        None => piece.lane_span.as_deref() == Some("yellow"),
+/// Distinct span colors, in kit order, each corresponding to a separate editor line. AI_CODE
+pub(super) fn percussion_span_colors(kit: &Kit) -> Vec<&str> {
+    let mut colors = Vec::new();
+    for piece in &kit.pieces {
+        if let Some(color) = piece.lane_span.as_deref().filter(|color| !color.is_empty())
+            && !colors.contains(&color)
+        {
+            colors.push(color);
+        }
+    }
+    colors
+}
+
+/// Resolve one physical lane or span-color line, rejecting ambiguous assignments. AI_CODE
+pub(super) fn percussion_piece(kit: &Kit, lane: usize, symbol: Option<&str>) -> Option<usize> {
+    let colors = percussion_span_colors(kit);
+    let mut matches = kit.pieces.iter().enumerate().filter(|(_, piece)| {
+        if lane < kit.lanes {
+            piece.lane == Some(lane) && piece.lane_span.is_none()
+                && symbol.is_some() && piece.symbol.as_deref() == symbol
+        } else {
+            colors.get(lane - kit.lanes).is_some_and(|color| piece.lane_span.as_deref() == Some(*color))
+        }
     });
     let (index, _) = matches.next()?;
     matches.next().is_none().then_some(index)
@@ -645,7 +662,7 @@ pub(crate) fn tab_view_system(
     };
     let layout = layout_track(&document.chart, &track);
     let percussion = track.kind == InstrumentKind::Percussion;
-    let lanes = if percussion {
+    let regular_lanes = if percussion {
         track.kit.as_ref().map_or(0, |kit| kit.lanes)
     } else if track.kind == InstrumentKind::Voice {
         1
@@ -655,6 +672,9 @@ pub(crate) fn tab_view_system(
             .as_ref()
             .map_or(0, |tuning| tuning.strings.len())
     };
+    let lanes = regular_lanes + if percussion {
+        track.kit.as_ref().map_or(0, |kit| percussion_span_colors(kit).len())
+    } else { 0 };
     let (left, right, reference_left, reference_right) = tab_horizontal_bounds(window.width());
     if right <= left || reference_right <= reference_left { return; }
     let x_for_lane = |lane: usize| {
@@ -693,7 +713,7 @@ pub(crate) fn tab_view_system(
         );
         let name = if percussion {
             track.kit.as_ref()
-                .and_then(|kit| tab_percussion_piece(kit, Some(lane), selected_percussion_symbol(kit, &tools))
+                .and_then(|kit| percussion_piece(kit, lane, selected_percussion_symbol(kit, &tools))
                     .map(|index| kit.pieces[index].name.clone()))
                 .unwrap_or_else(|| "N/A".into())
         } else if track.kind == InstrumentKind::Voice {
@@ -710,22 +730,6 @@ pub(crate) fn tab_view_system(
                 )
         };
         next_labels.push((name, x, top + 20.0, Color::srgb(0.92, 0.94, 0.88)));
-    }
-    if percussion {
-        let span_x = left - 48.0;
-        gizmos.line_2d(
-            Vec2::new(span_x, top),
-            Vec2::new(span_x, bottom),
-            Color::srgb(0.79, 0.63, 0.31),
-        );
-        next_labels.push((
-            track.kit.as_ref()
-                .and_then(|kit| tab_percussion_piece(kit, None, None).map(|index| kit.pieces[index].name.clone()))
-                .unwrap_or_else(|| "N/A".into()),
-            span_x,
-            top + 20.0,
-            Color::srgb(0.92, 0.94, 0.88),
-        ));
     }
     for guide in tab_beat_guides(&document.chart, view_start, span, settings.sheet_beat_divisions) {
         if let Some(y) = y_for_tick(guide.tick) {
@@ -773,19 +777,8 @@ pub(crate) fn tab_view_system(
             continue;
         };
         let lane = tab_lane_for_symbol(&track, symbol);
-        let span_piece = matches!(
-            symbol.kind,
-            NotationSymbolKind::Percussion {
-                lane_span: Some(_),
-                ..
-            }
-        );
-        let x = if span_piece {
-            left - 48.0
-        } else {
-            let Some(lane) = lane.filter(|lane| *lane < lanes) else {
-                continue;
-            };
+        let x = {
+            let Some(lane) = lane.filter(|lane| *lane < lanes) else { continue };
             x_for_lane(lane)
         };
         let text = match &symbol.kind {
@@ -1007,68 +1000,6 @@ pub(crate) fn tab_view_system(
         }
         return;
     }
-    if percussion && position.x >= left - 78.0 && position.x <= left - 20.0 {
-        let hit = tab_hover_event(&track, &layout.symbols, usize::MAX, position.y,
-            (view_start, span, top, bottom));
-        if tools.remove {
-            if let Some((source, y)) = hit {
-                gizmos.circle_2d(Vec2::new(left - 48.0, y), 24.0, Color::srgb(0.36, 0.83, 0.68));
-                if mouse.just_pressed(MouseButton::Left) {
-                    super::remove_editor_event(&mut document, source);
-                }
-            }
-            return;
-        }
-        if let Some(y) = y_for_tick(snapped) {
-            gizmos.circle_2d(Vec2::new(left - 48.0, y), 8.0, Color::srgb(0.36, 0.83, 0.68));
-        }
-        if document.tab_resize.is_some() {
-            if let Some(resize) = document.tab_resize {
-                if let Some(y) = y_for_tick(resize.start_tick) {
-                    gizmos.line_2d(
-                        Vec2::new(left - 48.0, y),
-                        Vec2::new(left - 48.0, position.y.clamp(bottom, top)),
-                        Color::srgb(0.90, 0.75, 0.34),
-                    );
-                }
-            }
-            return;
-        }
-        if mouse.just_pressed(MouseButton::Left) {
-            let piece = track.kit.as_ref().and_then(|kit| tab_percussion_piece(kit, None, None));
-            if tools.tied {
-                let Some(index) = piece else {
-                    document.status = "No unique yellow lane-span piece assigned".into();
-                    return;
-                };
-                let name = &track.kit.as_ref().unwrap().pieces[index].name;
-                if tab_place_tie(&mut document, &tools, snapped, usize::MAX, Some(name)) { return; }
-            }
-            if let Some(symbol) = layout.symbols.iter().find(|symbol| {
-                matches!(
-                    symbol.kind,
-                    NotationSymbolKind::Percussion {
-                        lane_span: Some(_),
-                        ..
-                    }
-                ) && y_for_tick(symbol.start.saturating_add(symbol.duration))
-                    .is_some_and(|end_y| (position.y - end_y).abs() <= 12.0)
-            }) {
-                document.tab_resize = Some(TabDurationResize {
-                    source: symbol.source,
-                    start_tick: symbol.start,
-                    lane: usize::MAX,
-                });
-                return;
-            }
-            let Some(index) = piece else {
-                document.status = "No unique yellow lane-span piece assigned".into();
-                return;
-            };
-            super::sheet_edit_percussion_piece_at_tick(&mut document, snapped, 0, &tools, index);
-        }
-        return;
-    }
     let lane = if lanes <= 1 {
         0
     } else {
@@ -1106,12 +1037,12 @@ pub(crate) fn tab_view_system(
     }
     if mouse.just_pressed(MouseButton::Left) {
         let piece = track.kit.as_ref().and_then(|kit| {
-            tab_percussion_piece(kit, Some(lane), selected_percussion_symbol(kit, &tools))
+            percussion_piece(kit, lane, selected_percussion_symbol(kit, &tools))
         });
         if tools.tied {
             let name = if percussion {
                 let Some(index) = piece else {
-                    document.status = format!("No unique piece assigned to lane {} for this symbol", lane + 1);
+                    document.status = format!("No unique percussion piece assigned to line {}", lane + 1);
                     return;
                 };
                 Some(track.kit.as_ref().unwrap().pieces[index].name.as_str())
@@ -1135,7 +1066,7 @@ pub(crate) fn tab_view_system(
         }
         if percussion {
             let Some(index) = piece else {
-                document.status = format!("No unique piece assigned to lane {} for this symbol", lane + 1);
+                document.status = format!("No unique percussion piece assigned to line {}", lane + 1);
                 return;
             };
             document.current_tick = snapped;
@@ -1167,14 +1098,14 @@ mod tests {
         assert_eq!(percussion_symbols(kit), vec!["tom", "hihat", "cymbal"]);
         assert_eq!(selected_percussion_symbol(kit, &tools), Some("tom"));
         let name = |kit: &Kit, lane, symbol| {
-            tab_percussion_piece(kit, lane, symbol).map(|index| kit.pieces[index].name.clone())
+            percussion_piece(kit, lane, symbol).map(|index| kit.pieces[index].name.clone())
         };
-        assert_eq!(name(kit, Some(0), Some("tom")).as_deref(), Some("snare"));
-        assert_eq!(name(kit, Some(1), Some("tom")).as_deref(), Some("tom1"));
-        assert_eq!(name(kit, Some(1), Some("hihat")).as_deref(), Some("hihat"));
-        assert_eq!(name(kit, Some(1), Some("cymbal")), None);
-        assert_eq!(name(kit, Some(2), Some("cymbal")).as_deref(), Some("ride"));
-        assert_eq!(name(kit, None, None).as_deref(), Some("kick"));
+        assert_eq!(name(kit, 0, Some("tom")).as_deref(), Some("snare"));
+        assert_eq!(name(kit, 1, Some("tom")).as_deref(), Some("tom1"));
+        assert_eq!(name(kit, 1, Some("hihat")).as_deref(), Some("hihat"));
+        assert_eq!(name(kit, 1, Some("cymbal")), None);
+        assert_eq!(name(kit, 2, Some("cymbal")).as_deref(), Some("ride"));
+        assert_eq!(name(kit, kit.lanes, None).as_deref(), Some("kick"));
 
         tab_piece_input(&document, &mut tools, &keys);
         assert_eq!(selected_percussion_symbol(kit, &tools), Some("hihat"));
@@ -1191,10 +1122,10 @@ mod tests {
         kit.pieces.push(KitPiece { name: "extra".into(), trigger: "midi:60".into(), lane: Some(0),
             lane_span: None, symbol: Some("bell".into()) });
         assert_eq!(percussion_symbols(kit), vec!["tom", "hihat", "cymbal", "bell"]);
-        assert_eq!(name(kit, Some(0), Some("bell")).as_deref(), Some("extra"));
+        assert_eq!(name(kit, 0, Some("bell")).as_deref(), Some("extra"));
         kit.pieces.push(KitPiece { name: "duplicate".into(), trigger: "midi:61".into(), lane: Some(0),
             lane_span: None, symbol: Some("bell".into()) });
-        assert_eq!(name(kit, Some(0), Some("bell")), None);
+        assert_eq!(name(kit, 0, Some("bell")), None);
     }
 
     /// The resolved lane and yellow span pieces place the named notes independently of the sheet selector. AI_CODE
@@ -1204,15 +1135,39 @@ mod tests {
         document.chart.tracks.push(new_track(InstrumentKind::Percussion));
         let mut tools = SheetTools::default();
         tools.piece_index = 0;
-        tools.tab_percussion_symbol = Some("cymbal".into());
+        tools.percussion_symbol = Some("cymbal".into());
         let kit = document.chart.tracks[0].kit.as_ref().unwrap();
-        let lane = tab_percussion_piece(kit, Some(2), selected_percussion_symbol(kit, &tools)).unwrap();
-        let kick = tab_percussion_piece(kit, None, None).unwrap();
+        let lane = percussion_piece(kit, 2, selected_percussion_symbol(kit, &tools)).unwrap();
+        let kick = percussion_piece(kit, kit.lanes, None).unwrap();
         assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, 2, &tools, lane));
         assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 960, 0, &tools, kick));
         assert!(matches!(&document.chart.tracks[0].notes[0].content, NoteContent::Percussive { piece } if piece == "ride"));
         assert!(matches!(&document.chart.tracks[0].notes[1].content, NoteContent::Percussive { piece } if piece == "kick"));
         assert_eq!(tools.piece_index, 0);
+    }
+
+    /// Span colors have independent tab lanes for selection, placement and resizing. AI_CODE
+    #[test]
+    fn percussion_span_colors_have_distinct_tab_lanes() {
+        let mut document = new_chart_document();
+        document.chart.tracks.push(new_track(InstrumentKind::Percussion));
+        let kit = document.chart.tracks[0].kit.as_mut().unwrap();
+        kit.pieces.push(KitPiece {
+            name: "pedal".into(), trigger: "midi:44".into(), lane: None,
+            lane_span: Some("blue".into()), symbol: None,
+        });
+        let lanes = kit.lanes;
+        assert_eq!(percussion_span_colors(kit), vec!["yellow", "blue"]);
+        let yellow = percussion_piece(kit, lanes, Some("cymbal")).unwrap();
+        let blue = percussion_piece(kit, lanes + 1, Some("tom")).unwrap();
+        let tools = SheetTools::default();
+        assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, lanes, &tools, yellow));
+        assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, lanes + 1, &tools, blue));
+        let track = &document.chart.tracks[0];
+        let layout = layout_track(&document.chart, track);
+        assert_eq!(tab_lane_for_symbol(track, &layout.symbols[0]), Some(lanes));
+        assert_eq!(tab_lane_for_symbol(track, &layout.symbols[1]), Some(lanes + 1));
+        assert_ne!(layout.symbols[0].source, layout.symbols[1].source);
     }
 
     /// Focused lanes stay in the left half while reference ticks share the exact vertical axis. AI_CODE

@@ -198,7 +198,7 @@ between sheet and tab and apply to newly placed notes. `REST` places an explicit
 rest directly at the snapped time without opening a fret dialog; rests appear as
 `REST` badges on the first lane and can be removed with the removal tool. `TIE`
 places an implied continuation when clicking where a preceding note ends on that
-string/lane (including the percussion SPAN rail), without a fret dialog. It inherits
+string/lane (including percussion span-color lanes), without a fret dialog. It inherits
 the preceding note's properties and uses the active length, dots, and triplet settings.
 Tie placement takes priority over endpoint resizing; turn `TIE` off to resize a
 duration by dragging its endpoint. Without a compatible predecessor, no note is placed.
@@ -301,12 +301,15 @@ to place a note on the configured beat-division grid; hold `Shift` for a sharp o
 the visible notehead to remove that event. No accidental modifier is needed, and
 removal works for ledger-line notes below the placement band and off-grid events.
 For new pitches outside the sheet placement band, use the tab fret picker.
-In percussion tracks, `P` cycles kit pieces and clicks target the
-selected piece's lane. The clickable on-screen palette selects duration, dots, triplets,
+In percussion tracks, `P` or the symbol button cycles the kit's lane-bound symbols.
+Each staff line is labeled with its assigned piece for the selected symbol, or `N/A`;
+click an assigned line to place that piece. Separate lines below the staff place the
+kit's lane-span pieces, one line per span color, independent of the selected symbol.
+The clickable on-screen palette selects duration, dots, triplets,
 rests, ties, place/remove, voice, dynamics, articulations, percussion pieces, and the slur
 tool. Keyboard shortcuts remain available: `F1`-`F5` for duration, `F6` for dots, `F7` for
 triplets, `F8` for rests, `F9` for automatic tie placement, `F10` for place/remove, `F11` for voice,
-`F12` for dynamics, `A` for articulations, and `P` for percussion pieces. When `TIE`
+`F12` for dynamics, `A` for articulations, and `P` for percussion symbols. When `TIE`
 is enabled, placing a note connects it to a preceding note of the same pitch, voice,
 and staff whose duration ends exactly at the new note's start. Dots and tuplets count
 toward that duration. No match means no tie; the new note is not marked as the start
@@ -373,14 +376,14 @@ Each note badge has a green duration bar extending downward to its end tick, wit
 a short end cap. Bars extending beyond the visible window clip at the bottom edge.
 The `PLACE/REMOVE` toolbar toggle and `F10` work in tab mode too. In remove mode,
 the outline surrounds the hovered note badge; click it to delete only that event,
-without choosing a fret or percussion piece. This also works on the `SPAN` rail.
+without choosing a fret or percussion piece. This also works on span-color lanes.
 Removal does not start a duration drag, and clicks outside the tab's vertical bounds
 do not insert or remove notes. For shared
 percussion lanes, use the symbol button or `P` to cycle the distinct symbols defined by
 the current kit. Lane headings show the piece assigned to that symbol, or `N/A` when no
 unique piece is assigned; clicking an available lane places it immediately. The separate
-span rail always shows and places the kit's `lane_span: "yellow"` piece, regardless of
-the selected symbol. Drag a note's lower endpoint to resize it
+span-color lanes appear alongside the other lanes, one per configured `lane_span` color,
+and place their assigned pieces regardless of the selected symbol. Drag a note's lower endpoint to resize it
 to the snap grid, capped before the next note on that string/lane.
 #### Score Relationships And Navigation
 
