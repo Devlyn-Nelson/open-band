@@ -452,7 +452,7 @@ fn spawn_percussion_visuals(commands: &mut Commands, chart: &Chart) {
 /// Band convention of a colored full-width bar. Unknown names fall back to a neutral tint.
 ///
 /// AI_CODE
-fn lane_span_color(name: &str) -> Color {
+pub(crate) fn lane_span_color(name: &str) -> Color {
     match name {
         "yellow" => Color::srgb(0.95, 0.85, 0.2),
         "orange" => Color::srgb(0.95, 0.55, 0.15),

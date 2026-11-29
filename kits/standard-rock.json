@@ -2,7 +2,7 @@
   "name": "Standard Rock Kit",
   "lanes": 4,
   "pieces": [
-    { "name": "kick", "trigger": "midi:36", "lane_span": "yellow" },
+    { "name": "kick", "trigger": "midi:36", "lane_span": "orange" },
     { "name": "snare", "trigger": "midi:38", "lane": 0, "symbol": "tom" },
     { "name": "tom1", "trigger": "midi:50", "lane": 1, "symbol": "tom" },
     { "name": "hihat", "trigger": "midi:42", "lane": 1, "symbol": "hihat" },

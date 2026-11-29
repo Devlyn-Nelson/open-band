@@ -568,6 +568,19 @@ pub(super) fn percussion_span_colors(kit: &Kit) -> Vec<&str> {
     colors
 }
 
+/// Color regular drum lanes and span lines using the shared named-color palette. AI_CODE
+pub(super) fn percussion_line_color(kit: &Kit, line: usize) -> Color {
+    let color = if line < kit.lanes {
+        ["red", "yellow", "blue", "green"].get(line).copied()
+    } else {
+        percussion_span_colors(kit).get(line - kit.lanes).copied()
+    };
+    color.map_or(
+        Color::srgb(0.55, 0.60, 0.63),
+        crate::screens::songs::lane_span_color,
+    )
+}
+
 /// Resolve one physical lane or span-color line, rejecting ambiguous assignments. AI_CODE
 pub(super) fn percussion_piece(kit: &Kit, lane: usize, symbol: Option<&str>) -> Option<usize> {
     let colors = percussion_span_colors(kit);
@@ -709,7 +722,13 @@ pub(crate) fn tab_view_system(
         gizmos.line_2d(
             Vec2::new(x, top),
             Vec2::new(x, bottom),
-            Color::srgb(0.55, 0.60, 0.63),
+            if percussion {
+                track.kit.as_ref().map_or(Color::srgb(0.55, 0.60, 0.63), |kit| {
+                    percussion_line_color(kit, lane)
+                })
+            } else {
+                Color::srgb(0.55, 0.60, 0.63)
+            },
         );
         let name = if percussion {
             track.kit.as_ref()
@@ -1086,9 +1105,44 @@ pub(crate) fn tab_view_system(
 mod tests {
     use super::*;
 
+    /// Both views use lane order and the actual span color from the kit. AI_CODE
+    #[test]
+    fn percussion_lines_use_lane_and_span_colors() {
+        let mut kit = Kit::default();
+        for (lane, name) in ["red", "yellow", "blue", "green"].into_iter().enumerate() {
+            assert_eq!(
+                percussion_line_color(&kit, lane),
+                crate::screens::songs::lane_span_color(name)
+            );
+        }
+        assert_eq!(kit.pieces[0].lane_span.as_deref(), Some("orange"));
+        assert_eq!(
+            percussion_line_color(&kit, kit.lanes),
+            crate::screens::songs::lane_span_color("orange")
+        );
+        kit.pieces.push(KitPiece {
+            name: "pedal".into(),
+            trigger: "midi:44".into(),
+            lane: None,
+            lane_span: Some("blue".into()),
+            symbol: None,
+        });
+        assert_eq!(
+            percussion_line_color(&kit, kit.lanes + 1),
+            crate::screens::songs::lane_span_color("blue")
+        );
+        kit.pieces[0].lane_span = Some("unrecognized".into());
+        assert_eq!(
+            percussion_line_color(&kit, kit.lanes),
+            crate::screens::songs::lane_span_color("unrecognized")
+        );
+        kit.lanes = 5;
+        assert_eq!(percussion_line_color(&kit, 4), Color::srgb(0.55, 0.60, 0.63));
+    }
+
     /// Symbol selection follows the kit and resolves each lane independently. AI_CODE
     #[test]
-    fn percussion_symbol_selection_maps_lanes_and_yellow_span() {
+    fn percussion_symbol_selection_maps_lanes_and_span() {
         let mut document = new_chart_document();
         document.chart.tracks.push(new_track(InstrumentKind::Percussion));
         let mut tools = SheetTools::default();
@@ -1128,7 +1182,7 @@ mod tests {
         assert_eq!(name(kit, 0, Some("bell")), None);
     }
 
-    /// The resolved lane and yellow span pieces place the named notes independently of the sheet selector. AI_CODE
+    /// The resolved lane and span pieces place named notes independently of the sheet selector. AI_CODE
     #[test]
     fn percussion_tab_places_resolved_lane_and_span_pieces() {
         let mut document = new_chart_document();
@@ -1157,11 +1211,11 @@ mod tests {
             lane_span: Some("blue".into()), symbol: None,
         });
         let lanes = kit.lanes;
-        assert_eq!(percussion_span_colors(kit), vec!["yellow", "blue"]);
-        let yellow = percussion_piece(kit, lanes, Some("cymbal")).unwrap();
+        assert_eq!(percussion_span_colors(kit), vec!["orange", "blue"]);
+        let orange = percussion_piece(kit, lanes, Some("cymbal")).unwrap();
         let blue = percussion_piece(kit, lanes + 1, Some("tom")).unwrap();
         let tools = SheetTools::default();
-        assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, lanes, &tools, yellow));
+        assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, lanes, &tools, orange));
         assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, lanes + 1, &tools, blue));
         let track = &document.chart.tracks[0];
         let layout = layout_track(&document.chart, track);

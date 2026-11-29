@@ -828,7 +828,7 @@ hardcoded table) from the `kits/` directory: one JSON file per kit, shaped like:
   "name": "Standard Rock Kit",
   "lanes": 4,
   "pieces": [
-    { "name": "kick", "trigger": "midi:36", "lane_span": "yellow" },
+    { "name": "kick", "trigger": "midi:36", "lane_span": "orange" },
     { "name": "snare", "trigger": "midi:38", "lane": 0, "symbol": "tom" },
     { "name": "tom1", "trigger": "midi:50", "lane": 1, "symbol": "tom" },
     { "name": "hihat", "trigger": "midi:42", "lane": 1, "symbol": "hihat" }
@@ -838,8 +838,11 @@ hardcoded table) from the `kits/` directory: one JSON file per kit, shaped like:
 
 Each piece has a `trigger` (`midi:<note>`, the raw MIDI note number that fires it) and
 either a `lane` (0-based, shared with other pieces on the same lane and distinguished by
-`symbol`) or a `lane_span` color (a piece that isn't pinned to one lane, e.g. a kick). At
-startup, Open Band loads every `*.json` file in the working directory's `kits/` folder in
+`symbol`) or a `lane_span` color (a piece that isn't pinned to one lane, e.g. a kick).
+In the editor, drum lanes 0-3 are red, yellow, blue, and green, while span lines use their
+configured color. Supported span colors are `red`, `yellow`, `blue`, `green`, `orange`,
+`purple`, and `violet`; unknown names use a neutral tint.
+At startup, Open Band loads every `*.json` file in the working directory's `kits/` folder in
 sorted filename order; invalid files are reported and skipped. If the directory is
 missing or empty, an embedded "Standard Rock Kit" (kick, snare, 3 toms, hi-hat, crash,
 ride across 4 lanes) is used. Selecting a kit in Input Setup resolves and copies it into

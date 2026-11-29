@@ -1166,7 +1166,9 @@ pub(crate) fn sheet_view_system(
             gizmos.line_2d(
                 Vec2::new(viewport.left, y),
                 Vec2::new(viewport.right, y),
-                staff_color,
+                percussion_kit.as_ref().map_or(staff_color, |kit| {
+                    super::tab::percussion_line_color(kit, line)
+                }),
             );
         }
     } else {
