@@ -231,8 +231,35 @@ pub(crate) fn setup_recording_screen(
             left: Val::Px(64.0),
             ..default()
         },
+        // The row map is maintained by `recording_screen_display`.
+        MenuMouse::bundle(),
         RecordingText,
     ));
+}
+
+/// Activate the focused recorder row: toggle arming, start/stop recording, or go back.
+///
+/// AI_CODE
+fn activate_recording_row(
+    menu: &mut RecordingMenu,
+    selection: &DeviceSelection,
+    stream: &InstrumentStream,
+    next_state: &mut NextState<AppState>,
+) {
+    menu.message = None;
+    if menu.selected < selection.slots.len() {
+        if selection.slots[menu.selected].kind == InstrumentKind::Percussion {
+            menu.message = Some("MIDI inputs cannot be mixed into a WAV recording.".into());
+        } else {
+            let index = menu.selected;
+            menu.armed[index] = !menu.armed[index];
+        }
+    } else if menu.selected == selection.slots.len() {
+        toggle_recording(&menu.armed, stream);
+    } else {
+        stop_recording(stream);
+        next_state.set(AppState::Settings);
+    }
 }
 
 /// AI_CODE
@@ -242,6 +269,7 @@ pub(crate) fn recording_screen_input(
     selection: Res<DeviceSelection>,
     mut menu: ResMut<RecordingMenu>,
     stream: Res<InstrumentStream>,
+    menu_mouse: Query<&MenuMouse, With<RecordingText>>,
 ) {
     menu.armed.resize(selection.slots.len(), false);
     for (armed, slot) in menu.armed.iter_mut().zip(&selection.slots) {
@@ -262,21 +290,7 @@ pub(crate) fn recording_screen_input(
                     .min(selection.slots.len().saturating_sub(1));
             }
             NavigationMessage::Select => {
-                menu.message = None;
-                if menu.selected < selection.slots.len() {
-                    if selection.slots[menu.selected].kind == InstrumentKind::Percussion {
-                        menu.message =
-                            Some("MIDI inputs cannot be mixed into a WAV recording.".into());
-                    } else {
-                        let index = menu.selected;
-                        menu.armed[index] = !menu.armed[index];
-                    }
-                } else if menu.selected == selection.slots.len() {
-                    toggle_recording(&menu.armed, &stream);
-                } else {
-                    stop_recording(&stream);
-                    next_state.set(AppState::Settings);
-                }
+                activate_recording_row(&mut menu, &selection, &stream, &mut next_state);
             }
             NavigationMessage::Back => {
                 stop_recording(&stream);
@@ -284,6 +298,14 @@ pub(crate) fn recording_screen_input(
             }
             _ => {}
         }
+    }
+    // The mouse follows the same selection: hovering highlights, clicking activates.
+    let (entered, clicked) = menu_mouse_state(&menu_mouse);
+    if let Some(option) = entered.or(clicked).filter(|option| *option < rows) {
+        menu.selected = option;
+    }
+    if clicked.is_some_and(|option| option < rows) {
+        activate_recording_row(&mut menu, &selection, &stream, &mut next_state);
     }
 }
 
@@ -344,11 +366,13 @@ pub(crate) fn recording_screen_display(
     selection: Res<DeviceSelection>,
     menu: Res<RecordingMenu>,
     stream: Res<InstrumentStream>,
-    mut text: Query<&mut Text, With<RecordingText>>,
+    mut text: Query<(&mut Text, &mut MenuMouse), With<RecordingText>>,
 ) {
-    let Ok(mut text) = text.single_mut() else {
+    let Ok((mut text, mut menu_mouse)) = text.single_mut() else {
         return;
     };
+    // The slot/record/back rows start on text line 2, below the title and a blank line.
+    menu_mouse.set_block(2, selection.slots.len() + 2);
     let mut rows = selection
         .slots
         .iter()
@@ -432,6 +456,8 @@ pub(crate) fn setup_device_selection(mut commands: Commands) {
             left: Val::Px(70.0),
             ..default()
         },
+        // The slot map is maintained by `device_selection_display`.
+        MenuMouse::bundle(),
         DeviceSelectionText,
     ));
 }
@@ -444,6 +470,7 @@ pub(crate) fn device_selection_input(
     mut stream: ResMut<InstrumentStream>,
     mut settings: ResMut<PersistentSettings>,
     mut next_state: ResMut<NextState<AppState>>,
+    menu_mouse: Query<&MenuMouse, With<DeviceSelectionText>>,
 ) {
     for event in nav_events.read() {
         match event.kind {
@@ -467,6 +494,15 @@ pub(crate) fn device_selection_input(
         }
     }
     // \/ AI_CODE \/
+    // Hovering or clicking a slot row moves the focus to that slot.
+    let (entered, clicked) = menu_mouse_state(&menu_mouse);
+    if let Some(option) = entered
+        .or(clicked)
+        .filter(|option| *option < selection.slots.len())
+    {
+        selection.focus = option;
+    }
+    // /\ AI_CODE /\
     if keyboard.just_pressed(KeyCode::KeyN) {
         selection
             .slots
@@ -634,11 +670,18 @@ pub(crate) fn commit_device_selection(
 /// AI_CODE
 pub(crate) fn device_selection_display(
     selection: Res<DeviceSelection>,
-    mut text: Query<&mut Text, With<DeviceSelectionText>>,
+    mut text: Query<(&mut Text, &mut MenuMouse), With<DeviceSelectionText>>,
 ) {
-    let Ok(mut text) = text.single_mut() else {
+    let Ok((mut text, mut menu_mouse)) = text.single_mut() else {
         return;
     };
+    // Each slot renders as an option line, a device line, and a blank spacer line
+    // starting at text line 2; the first two text lines count toward the slot.
+    let mut option_lines = vec![None, None];
+    for index in 0..selection.slots.len() {
+        option_lines.extend([Some(index), Some(index), None]);
+    }
+    menu_mouse.set_lines(option_lines);
     let mut slot_lines = String::new();
     for (index, slot) in selection.slots.iter().enumerate() {
         let marker = if selection.focus == index { ">" } else { " " };

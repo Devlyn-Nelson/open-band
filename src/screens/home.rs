@@ -41,6 +41,10 @@ pub(crate) fn setup_home(mut commands: Commands) {
             left: Val::Px(90.0),
             ..default()
         },
+        // \/ AI_CODE \/
+        // The four destinations start on text line 2, below the title and a blank line.
+        MenuMouse::block_bundle(2, 4),
+        // /\ AI_CODE /\
         MenuText,
     ));
 }
@@ -63,8 +67,24 @@ pub(crate) fn setup_settings(mut commands: Commands) {
             left: Val::Px(90.0),
             ..default()
         },
+        // \/ AI_CODE \/
+        // The five setup tools start on text line 2, below the title and a blank line.
+        MenuMouse::block_bundle(2, 5),
+        // /\ AI_CODE /\
         MenuText,
     ));
+}
+
+/// The destination opened by a Home menu option.
+///
+/// AI_CODE
+fn home_destination(option: usize) -> AppState {
+    match option {
+        0 => AppState::Gameplay,
+        1 => AppState::Songs,
+        2 => AppState::Editor,
+        _ => AppState::Settings,
+    }
 }
 
 /// Navigate Home and open Live Session or Set Up.
@@ -72,6 +92,9 @@ pub(crate) fn system_home_input(
     mut nav_events: MessageReader<InletEvent<NavigationMessage>>,
     mut menu: ResMut<MenuSelection>,
     mut next_state: ResMut<NextState<AppState>>,
+    // \/ AI_CODE \/
+    menu_mouse: Query<&MenuMouse, With<MenuText>>,
+    // /\ AI_CODE /\
 ) {
     // Home routes to Live Session, Songs, Editor, or Set Up.
     for event in nav_events.read() {
@@ -83,12 +106,7 @@ pub(crate) fn system_home_input(
                 menu.home_selected = (menu.home_selected + 1) % 4;
             }
             NavigationMessage::Select => {
-                next_state.set(match menu.home_selected {
-                    0 => AppState::Gameplay,
-                    1 => AppState::Songs,
-                    2 => AppState::Editor,
-                    _ => AppState::Settings,
-                });
+                next_state.set(home_destination(menu.home_selected));
             }
             NavigationMessage::Slot(num) => {
                 menu.home_selected = num.clamp(1, 4).checked_sub(1).unwrap_or(3);
@@ -96,6 +114,16 @@ pub(crate) fn system_home_input(
             _ => {}
         }
     }
+    // \/ AI_CODE \/
+    // The mouse follows the same selection: hovering highlights, clicking opens.
+    let (entered, clicked) = menu_mouse_state(&menu_mouse);
+    if let Some(option) = entered.or(clicked) {
+        menu.home_selected = option.min(3);
+    }
+    if clicked.is_some() {
+        next_state.set(home_destination(menu.home_selected));
+    }
+    // /\ AI_CODE /\
 }
 
 /// Render the selected Home destination.
@@ -127,11 +155,27 @@ pub(crate) fn home_display(menu: Res<MenuSelection>, mut text: Query<&mut Text, 
     ));
 }
 
+/// The setup tool opened by a Set Up menu option.
+///
+/// AI_CODE
+fn setup_destination(option: usize) -> AppState {
+    match option {
+        0 => AppState::DeviceSelection,
+        1 => AppState::Calibration,
+        2 => AppState::LatencyCalibration,
+        3 => AppState::Recorder,
+        _ => AppState::Home,
+    }
+}
+
 /// Navigate Set Up and open a setup tool or Home.
 pub(crate) fn system_settings_input(
     mut nav_events: MessageReader<InletEvent<NavigationMessage>>,
     mut menu: ResMut<MenuSelection>,
     mut next_state: ResMut<NextState<AppState>>,
+    // \/ AI_CODE \/
+    menu_mouse: Query<&MenuMouse, With<MenuText>>,
+    // /\ AI_CODE /\
 ) {
     // Route each setup option to its tool or back to Home.
     // \/ AI_CODE \/
@@ -144,13 +188,7 @@ pub(crate) fn system_settings_input(
                 menu.setup_selected = (menu.setup_selected + 1) % 5;
             }
             NavigationMessage::Select => {
-                next_state.set(match menu.setup_selected {
-                    0 => AppState::DeviceSelection,
-                    1 => AppState::Calibration,
-                    2 => AppState::LatencyCalibration,
-                    3 => AppState::Recorder,
-                    _ => AppState::Home,
-                });
+                next_state.set(setup_destination(menu.setup_selected));
             }
             NavigationMessage::Back => {
                 next_state.set(AppState::Home);
@@ -161,6 +199,14 @@ pub(crate) fn system_settings_input(
             }
             _ => {}
         }
+    }
+    // The mouse follows the same selection: hovering highlights, clicking opens.
+    let (entered, clicked) = menu_mouse_state(&menu_mouse);
+    if let Some(option) = entered.or(clicked) {
+        menu.setup_selected = option.min(4);
+    }
+    if clicked.is_some() {
+        next_state.set(setup_destination(menu.setup_selected));
     }
     // /\ AI_CODE /\
 }

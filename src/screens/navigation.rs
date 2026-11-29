@@ -3,13 +3,17 @@ use std::time::Duration;
 use bevy::{
     app::{App, Plugin, Startup, Update},
     ecs::{
+        component::Component,
         message::{MessageReader, MessageWriter, Messages},
+        query::QueryFilter,
         schedule::IntoScheduleConfigs,
-        system::{Commands, Res, ResMut},
+        system::{Commands, Query, Res, ResMut},
     },
-    input::{gamepad::GamepadButton, keyboard::KeyCode},
+    input::{ButtonInput, gamepad::GamepadButton, keyboard::KeyCode, mouse::MouseButton},
     state::state::{EnterSchedules, State, StateTransition, StateTransitionEvent},
+    text::TextLayoutInfo,
     time::Time,
+    ui::{RelativeCursorPosition, widget::Text},
 };
 use inlet::{InletEvent, InputBindings, InputManagementPlugin, button::ButtonEventBinding};
 
@@ -38,6 +42,154 @@ pub(crate) fn system_record_latency_tap(
             .map_or(offset_ms.abs(), |best| best.min(offset_ms.abs())),
     );
     latency.attempts += 1;
+}
+
+/// Mouse interaction state for a line-based text menu.
+///
+/// The owning screen keeps `lines` in sync with its rendered text (each entry maps one
+/// rendered text line to the menu option it represents), while [`system_menu_mouse`]
+/// fills in the hover and click results every frame. Input systems read `entered` to move
+/// their selection with the cursor and `clicked` to activate an option.
+///
+/// AI_CODE
+#[derive(Component, Default)]
+pub(crate) struct MenuMouse {
+    /// Maps each rendered text line to the selectable option it represents.
+    lines: Vec<Option<usize>>,
+    /// Option currently under the cursor.
+    hovered: Option<usize>,
+    /// Option the cursor moved onto this frame.
+    pub(crate) entered: Option<usize>,
+    /// Option clicked with the left mouse button this frame.
+    pub(crate) clicked: Option<usize>,
+}
+
+impl MenuMouse {
+    /// Mouse-interaction components for a menu text entity whose options occupy `count`
+    /// consecutive text lines starting at `first_line`.
+    ///
+    /// AI_CODE
+    pub(crate) fn block_bundle(
+        first_line: usize,
+        count: usize,
+    ) -> (MenuMouse, RelativeCursorPosition) {
+        let mut menu = Self::default();
+        menu.set_block(first_line, count);
+        (menu, RelativeCursorPosition::default())
+    }
+
+    /// Mouse-interaction components for a menu whose option map is maintained by its
+    /// display system through [`MenuMouse::set_block`] or [`MenuMouse::set_lines`].
+    ///
+    /// AI_CODE
+    pub(crate) fn bundle() -> (MenuMouse, RelativeCursorPosition) {
+        (Self::default(), RelativeCursorPosition::default())
+    }
+
+    /// Replace the line map with `count` consecutive options starting at `first_line`.
+    ///
+    /// AI_CODE
+    pub(crate) fn set_block(&mut self, first_line: usize, count: usize) {
+        self.set_lines(
+            (0..first_line + count)
+                .map(|line| line.checked_sub(first_line))
+                .collect(),
+        );
+    }
+
+    /// Replace the per-line option map; lines beyond the map are not selectable.
+    ///
+    /// AI_CODE
+    pub(crate) fn set_lines(&mut self, lines: Vec<Option<usize>>) {
+        if self.lines != lines {
+            self.lines = lines;
+        }
+    }
+}
+
+/// The option under a cursor at `normalized_y` (-0.5 at the top edge of the menu node,
+/// 0.5 at the bottom) for a menu rendered as `line_count` equal-height text lines.
+///
+/// AI_CODE
+fn option_under_cursor(
+    lines: &[Option<usize>],
+    normalized_y: f32,
+    line_count: usize,
+) -> Option<usize> {
+    if line_count == 0 {
+        return None;
+    }
+    let line = ((normalized_y + 0.5) * line_count as f32).floor();
+    if line < 0.0 || line >= line_count as f32 {
+        return None;
+    }
+    lines.get(line as usize).copied().flatten()
+}
+
+/// The (entered, clicked) option indices of a screen's single mouse-interactive menu.
+///
+/// AI_CODE
+pub(crate) fn menu_mouse_state<F: QueryFilter>(
+    query: &Query<&MenuMouse, F>,
+) -> (Option<usize>, Option<usize>) {
+    query
+        .single()
+        .map(|menu| (menu.entered, menu.clicked))
+        .unwrap_or((None, None))
+}
+
+/// Update hover and click state for every mouse-interactive text menu.
+///
+/// Hit testing assumes equal-height lines, so a menu whose text soft-wraps is skipped by
+/// comparing the laid-out line count against the newline count of its source string.
+///
+/// AI_CODE
+pub(crate) fn system_menu_mouse(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut menus: Query<(
+        &Text,
+        &TextLayoutInfo,
+        &RelativeCursorPosition,
+        &mut MenuMouse,
+    )>,
+) {
+    for (text, layout, cursor, mut menu) in &mut menus {
+        let line_count = text.split('\n').count();
+        let laid_out_lines = layout
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.line_index as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let hovered = cursor
+            .normalized
+            .filter(|_| cursor.cursor_over && laid_out_lines == line_count)
+            .and_then(|position| option_under_cursor(&menu.lines, position.y, line_count));
+        let entered = (hovered != menu.hovered).then_some(hovered).flatten();
+        let clicked = hovered.filter(|_| mouse.just_pressed(MouseButton::Left));
+        if (menu.hovered, menu.entered, menu.clicked) != (hovered, entered, clicked) {
+            menu.hovered = hovered;
+            menu.entered = entered;
+            menu.clicked = clicked;
+        }
+    }
+}
+
+#[test]
+/// Cursor positions resolve to the options mapped at their text line, and only there.
+/// AI_CODE
+fn menu_mouse_maps_cursor_lines_to_options() {
+    let mut menu = MenuMouse::default();
+    menu.set_block(2, 3);
+    // Header and blank lines (0-1) are not selectable.
+    assert_eq!(option_under_cursor(&menu.lines, -0.5, 8), None);
+    // Line 2 holds option 0: 2.5 / 8 lines -> normalized -0.5 + 2.5/8.
+    assert_eq!(option_under_cursor(&menu.lines, -0.5 + 2.5 / 8.0, 8), Some(0));
+    assert_eq!(option_under_cursor(&menu.lines, -0.5 + 4.5 / 8.0, 8), Some(2));
+    // Footer lines beyond the map and out-of-node positions are not selectable.
+    assert_eq!(option_under_cursor(&menu.lines, -0.5 + 6.5 / 8.0, 8), None);
+    assert_eq!(option_under_cursor(&menu.lines, 0.6, 8), None);
+    assert_eq!(option_under_cursor(&menu.lines, 0.0, 0), None);
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -184,6 +336,9 @@ impl Plugin for NavigationPlugin {
         app.add_plugins(InputManagementPlugin::<NavigationMessage>::default())
             .add_systems(Startup, system_navigation_setup)
             .add_systems(Update, system_note_to_navigation)
+            // \/ AI_CODE \/
+            .add_systems(Update, system_menu_mouse)
+            // /\ AI_CODE /\
             .add_systems(
                 StateTransition,
                 system_clear_navigation_on_state_change

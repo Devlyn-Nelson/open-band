@@ -358,6 +358,85 @@
       "phrases": [],
       "star_power_phrases": [],
       "lyric_verses": []
+    },
+    {
+      "name": "Drum",
+      "kind": "percussion",
+      "tuning": null,
+      "kit": {
+        "lanes": 4,
+        "pieces": [
+          {
+            "name": "kick",
+            "trigger": "midi:36",
+            "lane": null,
+            "lane_span": "yellow",
+            "symbol": null
+          },
+          {
+            "name": "snare",
+            "trigger": "midi:38",
+            "lane": 0,
+            "lane_span": null,
+            "symbol": "tom"
+          },
+          {
+            "name": "tom1",
+            "trigger": "midi:50",
+            "lane": 1,
+            "lane_span": null,
+            "symbol": "tom"
+          },
+          {
+            "name": "hihat",
+            "trigger": "midi:42",
+            "lane": 1,
+            "lane_span": null,
+            "symbol": "hihat"
+          },
+          {
+            "name": "tom2",
+            "trigger": "midi:47",
+            "lane": 2,
+            "lane_span": null,
+            "symbol": "tom"
+          },
+          {
+            "name": "ride",
+            "trigger": "midi:51",
+            "lane": 2,
+            "lane_span": null,
+            "symbol": "cymbal"
+          },
+          {
+            "name": "tom3",
+            "trigger": "midi:43",
+            "lane": 3,
+            "lane_span": null,
+            "symbol": "tom"
+          },
+          {
+            "name": "crash",
+            "trigger": "midi:49",
+            "lane": 3,
+            "lane_span": null,
+            "symbol": "cymbal"
+          }
+        ]
+      },
+      "vocal_range": null,
+      "clef": null,
+      "key_signature": {
+        "fifths": -2,
+        "mode": "major"
+      },
+      "capo": null,
+      "notes": [],
+      "ties": [],
+      "slurs": [],
+      "phrases": [],
+      "star_power_phrases": [],
+      "lyric_verses": []
     }
   ]
 }

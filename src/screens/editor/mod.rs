@@ -77,7 +77,6 @@ pub(crate) struct EditorDocument {
     pub(crate) tab_beats_per_screen: u8,
     pub(crate) tab_fret_string: Option<usize>,
     pub(crate) tab_fret_tick: u32,
-    pub(crate) tab_percussion_lane: Option<usize>,
     pub(crate) tab_resize: Option<TabDurationResize>,
     pub(crate) status: String,
 }
@@ -147,7 +146,6 @@ impl EditorDocument {
         self.dirty = self.history.saved.as_ref() != Some(&current.chart);
         self.tab_resize = None;
         self.tab_fret_string = None;
-        self.tab_percussion_lane = None;
         self.selection = None;
         self.selection_drag = false;
         self.bulk_edit = None;
@@ -355,6 +353,7 @@ pub(crate) struct SheetTools {
     pub(crate) dynamic: Option<DynamicLevel>,
     pub(crate) articulation: Option<Articulation>,
     pub(crate) piece_index: usize,
+    pub(crate) tab_percussion_symbol: Option<String>,
     pub(crate) slur: bool,
     pub(crate) slur_anchor: Option<String>,
     pub(crate) slide: bool,
@@ -422,6 +421,7 @@ impl Default for SheetTools {
             dynamic: None,
             articulation: None,
             piece_index: 0,
+            tab_percussion_symbol: None,
             slur: false,
             slur_anchor: None,
             slide: false,
@@ -1342,13 +1342,24 @@ pub(super) fn sheet_edit_percussion_at_tick(
     lane: usize,
     tools: &SheetTools,
 ) -> bool {
+    sheet_edit_percussion_piece_at_tick(document, tick, lane, tools, tools.piece_index)
+}
+
+/// Edit a specific kit piece without changing the sheet palette selection. AI_CODE
+pub(super) fn sheet_edit_percussion_piece_at_tick(
+    document: &mut EditorDocument,
+    tick: u32,
+    lane: usize,
+    tools: &SheetTools,
+    piece_index: usize,
+) -> bool {
     let Some(track) = document.chart.tracks.get(document.track_focus) else {
         return false;
     };
     let Some(kit) = track.kit.as_ref() else {
         return false;
     };
-    let Some(piece) = kit.pieces.get(tools.piece_index % kit.pieces.len().max(1)) else {
+    let Some(piece) = kit.pieces.get(piece_index % kit.pieces.len().max(1)) else {
         return false;
     };
     if piece.lane != Some(lane) && piece.lane_span.is_none() {
@@ -1777,7 +1788,6 @@ fn new_chart_document() -> EditorDocument {
         tab_beats_per_screen: 8,
         tab_fret_string: None,
         tab_fret_tick: 0,
-        tab_percussion_lane: None,
         tab_resize: None,
         status: "New chart".into(),
     }
@@ -1916,7 +1926,6 @@ fn load_chart_document(path: &Path) -> Result<EditorDocument, String> {
         tab_beats_per_screen: 8,
         tab_fret_string: None,
         tab_fret_tick: 0,
-        tab_percussion_lane: None,
         tab_resize: None,
         status: "Loaded".into(),
     })
@@ -2415,6 +2424,8 @@ pub(crate) fn setup_editor(mut commands: Commands) {
             right: Val::Px(32.0),
             ..default()
         },
+        // The option map is maintained by the browse/track display systems.
+        MenuMouse::bundle(),
         EditorText,
     ));
     // \\/ AI_CODE \\
@@ -2615,7 +2626,9 @@ pub(crate) fn sheet_toolbar_input(
             };
         }
         SheetToolAction::Piece => {
-            if let Some(track) = document.chart.tracks.get(document.track_focus)
+            if document.view_mode == EditorViewMode::Tab {
+                tab::cycle_percussion_symbol(&document, &mut tools);
+            } else if let Some(track) = document.chart.tracks.get(document.track_focus)
                 && let Some(kit) = track.kit.as_ref()
                 && !kit.pieces.is_empty()
             {
@@ -2820,10 +2833,11 @@ pub(crate) fn sheet_toolbar_display(
                     .tracks
                     .get(document.track_focus)
                     .and_then(|track| track.kit.as_ref())
-                    .and_then(|kit| kit.pieces.get(tools.piece_index % kit.pieces.len().max(1)))
-                    .map_or_else(|| "PIECE".into(), |piece| piece.name.clone());
+                    .and_then(|kit| tab::selected_percussion_symbol(kit, &tools))
+                    .unwrap_or("N/A");
                 *text = Text::new(name);
             }
+            SheetToolAction::Piece => *text = Text::new("PIECE"),
             _ => {}
         }
         *background = BackgroundColor(if active {
@@ -2840,10 +2854,20 @@ pub(crate) fn editor_browse_input(
     mut browser: ResMut<EditorBrowser>,
     mut commands: Commands,
     mut next_state: ResMut<NextState<AppState>>,
+    menu_mouse: Query<&MenuMouse, With<EditorText>>,
 ) {
     if keyboard.just_pressed(KeyCode::Escape) {
         next_state.set(AppState::Home);
         return;
+    }
+    // The mouse follows the same selection: hovering highlights, clicking opens.
+    let (entered, clicked) = menu_mouse_state(&menu_mouse);
+    let clicked = clicked.filter(|option| *option < browser.entries.len());
+    if let Some(option) = entered
+        .or(clicked)
+        .filter(|option| *option < browser.entries.len())
+    {
+        browser.selected = option;
     }
     if !browser.entries.is_empty() {
         if keyboard.just_pressed(KeyCode::ArrowUp) {
@@ -2863,7 +2887,7 @@ pub(crate) fn editor_browse_input(
         commands.insert_resource(document);
         return;
     }
-    if keyboard.just_pressed(KeyCode::Enter)
+    if (keyboard.just_pressed(KeyCode::Enter) || clicked.is_some())
         && let Some(entry) = browser.entries.get(browser.selected)
     {
         match load_chart_document(&entry.path) {
@@ -2876,11 +2900,13 @@ pub(crate) fn editor_browse_input(
 /// AI_CODE
 pub(crate) fn editor_browse_display(
     browser: Res<EditorBrowser>,
-    mut text: Query<&mut Text, With<EditorText>>,
+    mut text: Query<(&mut Text, &mut MenuMouse), With<EditorText>>,
 ) {
-    let Ok(mut text) = text.single_mut() else {
+    let Ok((mut text, mut menu_mouse)) = text.single_mut() else {
         return;
     };
+    // The chart entries start on text line 2, below the title and a blank line.
+    menu_mouse.set_block(2, browser.entries.len());
     let entries = if browser.entries.is_empty() {
         "  (no charts found in charts/)".to_string()
     } else {
@@ -3411,6 +3437,7 @@ pub(crate) fn editor_tracks_input(
     mut document: ResMut<EditorDocument>,
     libraries: Res<EditorLibraries>,
     mut commands: Commands,
+    menu_mouse: Query<&MenuMouse, With<EditorText>>,
 ) {
     if document.text_entry.is_some() {
         let mut cursor = document.event_text_cursor;
@@ -3536,11 +3563,17 @@ pub(crate) fn editor_tracks_input(
         return;
     }
     if document.bulk_edit.is_some() {
-        bulk::input(&mut document, &keyboard);
+        // \/ AI_CODE \/
+        let (entered, clicked) = menu_mouse_state(&menu_mouse);
+        bulk::input(&mut document, &keyboard, entered, clicked);
+        // /\ AI_CODE /\
         return;
     }
     if document.inspector.is_some() {
-        inspector::input(&mut document, &keyboard);
+        // \/ AI_CODE \/
+        let (entered, clicked) = menu_mouse_state(&menu_mouse);
+        inspector::input(&mut document, &keyboard, entered, clicked);
+        // /\ AI_CODE /\
         return;
     }
     if keyboard.pressed(KeyCode::ControlLeft) || keyboard.pressed(KeyCode::ControlRight) {
@@ -4021,19 +4054,26 @@ fn focused_track_preview(document: &EditorDocument) -> String {
 pub(crate) fn editor_tracks_display(
     document: Res<EditorDocument>,
     tools: Res<SheetTools>,
-    mut text: Query<&mut Text, With<EditorText>>,
+    mut text: Query<(&mut Text, &mut MenuMouse), With<EditorText>>,
 ) {
     if !document.is_changed() && !tools.is_changed() {
         return;
     }
-    let Ok(mut text) = text.single_mut() else {
+    let Ok((mut text, mut menu_mouse)) = text.single_mut() else {
         return;
     };
     if document.bulk_edit.is_some() {
+        // \/ AI_CODE \/
+        // The bulk-edit rows start on text line 2, below the title and a blank line.
+        menu_mouse.set_block(2, bulk::menu_row_count(&document));
+        // /\ AI_CODE /\
         *text = bulk::display(&document);
         return;
     }
     if document.inspector.is_some() {
+        // \/ AI_CODE \/
+        menu_mouse.set_lines(inspector::mouse_lines(&document));
+        // /\ AI_CODE /\
         *text = inspector::display(&document);
         if let Some(entry) = &document.text_entry {
             let mut buffer = entry.buffer.clone();
@@ -4042,6 +4082,10 @@ pub(crate) fn editor_tracks_display(
         }
         return;
     }
+    // \/ AI_CODE \/
+    // The remaining editor views have no line-based menu options.
+    menu_mouse.set_lines(Vec::new());
+    // /\ AI_CODE /\
     if let Some(entry) = &document.text_entry {
         let section = match entry.target {
             EditorTextTarget::ScoreNotation(_) => "NOTATION",
@@ -4081,15 +4125,15 @@ pub(crate) fn editor_tracks_display(
             InstrumentKind::Percussion => track
                 .kit
                 .as_ref()
-                .and_then(|kit| kit.pieces.get(tools.piece_index % kit.pieces.len().max(1)))
+                .and_then(|kit| tab::selected_percussion_symbol(kit, &tools))
                 .map_or_else(
-                    || "no piece".into(),
-                    |piece| format!("piece: {}", piece.name),
+                    || "symbol: N/A".into(),
+                    |symbol| format!("symbol: {symbol}"),
                 ),
             InstrumentKind::Voice => "voice track".into(),
         });
         *text = Text::new(format!(
-            "{}  //  {}  |  {}  |  tick {}\nVERTICAL TAB  |  zoom {}  |  snap {:?}\nWheel: time  +/-: zoom  Taller windows show more time  Click string: choose fret  Drag note end: resize\nPIECE: cycle kit piece  PgUp/PgDn: track  Left/Right: time  V: sheet\n{}",
+            "{}  //  {}  |  {}  |  tick {}\nVERTICAL TAB  |  zoom {}  |  snap {:?}\nWheel: time  +/-: zoom  Taller windows show more time  Click string: choose fret  Drag note end: resize\nP: cycle percussion symbol  PgUp/PgDn: track  Left/Right: time  V: sheet\n{}",
             document.chart.title,
             track.map_or("No track", |track| track.name.as_str()),
             detail,

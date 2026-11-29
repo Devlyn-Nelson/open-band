@@ -51,6 +51,11 @@ The application opens on Home. Choose `Live Session` to start playing immediatel
 
 ## Controls
 
+Menus with a `>` selection marker also respond to the mouse: hovering an option moves
+the selection to it, and left-clicking an option activates it (like pressing `Enter`).
+This covers the Home and Set Up menus, the Songs list, Input Setup slot focus, the
+Recorder rows, the editor chart picker, and the editor's note-field and bulk-edit menus.
+
 ### Device Selection
 are supported (e.g. two `Strings` slots for guitar and bass).
 
@@ -210,7 +215,8 @@ outlines. The selected range persists when switching between sheet and tab. `Esc
 selection before leaving the editor, and changing tracks clears the range.
 
 `BULK EDIT` or `Ctrl+B` opens a transactional field menu. Up/Down selects fields,
-Left/Right adjusts values, and Enter activates a choice or Apply. Esc cancels.
+Left/Right adjusts values, and Enter activates a choice or Apply. Hovering a row with
+the mouse focuses it and clicking activates it. Esc cancels.
 Strings offer **Move string (preserve pitch)**, **Set string/fret**, **Transpose**,
 and **Set pitch**. Move string calculates each note's fret from its existing pitch;
 Set string/fret assigns the chosen string and fret to every selected note and changes
@@ -370,8 +376,11 @@ the outline surrounds the hovered note badge; click it to delete only that event
 without choosing a fret or percussion piece. This also works on the `SPAN` rail.
 Removal does not start a duration drag, and clicks outside the tab's vertical bounds
 do not insert or remove notes. For shared
-percussion lanes, select the desired kit piece with `PIECE`, then click that lane again;
-lane-spanning pieces use the separate `SPAN` rail. Drag a note's lower endpoint to resize it
+percussion lanes, use the symbol button or `P` to cycle the distinct symbols defined by
+the current kit. Lane headings show the piece assigned to that symbol, or `N/A` when no
+unique piece is assigned; clicking an available lane places it immediately. The separate
+span rail always shows and places the kit's `lane_span: "yellow"` piece, regardless of
+the selected symbol. Drag a note's lower endpoint to resize it
 to the snap grid, capped before the next note on that string/lane.
 #### Score Relationships And Navigation
 

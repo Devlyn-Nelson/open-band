@@ -12,7 +12,7 @@
 - `src/input/mod.rs`: worker-owned event channel and CPAL/MIDI/recording input lifecycle.
 - `src/settings/mod.rs`: persisted settings, device configuration, and input slot models.
 - `src/screens/setup/mod.rs`: device selection, calibration, tuner, and latency screens.
-- `src/screens/navigation.rs`: instrument-driven navigation and latency tap routing.
+- `src/screens/navigation.rs`: instrument-driven navigation, latency tap routing, and shared mouse hover/click interaction for text menus.
 - `src/screens/songs/mod.rs`: song menu, chart countdown/gameplay/review systems and chart-owned UI state.
 - `src/screens/home.rs`: Home screen systems and components.
 - `src/screens/live/mod.rs`: live-session rendering, event consumption, diagnostics, note motion, and scoring.

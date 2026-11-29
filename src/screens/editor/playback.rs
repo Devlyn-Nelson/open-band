@@ -141,7 +141,7 @@ pub(crate) fn editor_playback_system(
 ) {
     let Some(mut document) = document else { return };
     let blocked = document.text_entry.is_some() || document.inspector.is_some() || document.bulk_edit.is_some()
-        || document.tab_fret_string.is_some() || document.tab_percussion_lane.is_some();
+        || document.tab_fret_string.is_some();
     if blocked {
         if document.playback.playing {
             document.current_tick = document.playback.tick;

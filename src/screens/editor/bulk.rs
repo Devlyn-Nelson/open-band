@@ -422,7 +422,6 @@ pub(super) fn open(document: &mut EditorDocument) -> Result<(), String> {
     if sources.is_empty() { return Err("Select a note range first".into()); }
     document.tab_resize = None;
     document.tab_fret_string = None;
-    document.tab_percussion_lane = None;
     document.selection_drag = false;
     document.bulk_edit = Some(BulkDraft { sources, mode: 0, string: 0, value: 0, piece: 0, focus: 0 });
     document.status.clear();
@@ -456,6 +455,14 @@ fn rows(document: &EditorDocument, draft: &BulkDraft) -> Vec<(String, &'static s
     rows
 }
 
+/// Number of selectable rows in the bulk-edit menu, for the mouse hit map. AI_CODE
+pub(super) fn menu_row_count(document: &EditorDocument) -> usize {
+    document
+        .bulk_edit
+        .as_ref()
+        .map_or(0, |draft| rows(document, draft).len())
+}
+
 /// Render a compact transactional field menu without exposing batch JSON. AI_CODE
 pub(super) fn display(document: &EditorDocument) -> Text {
     let draft = document.bulk_edit.as_ref().unwrap();
@@ -465,15 +472,27 @@ pub(super) fn display(document: &EditorDocument) -> Text {
     Text::new(format!("BULK EDIT  //  {} notes\n\n{rows}\n\n{}", draft.sources.len(), document.status))
 }
 
-/// Edit draft fields; only Apply mutates the chart, and failed validation retains the draft. AI_CODE
-pub(super) fn input(document: &mut EditorDocument, keys: &ButtonInput<KeyCode>) {
+/// Edit draft fields; only Apply mutates the chart, and failed validation retains the draft.
+/// `entered`/`clicked` carry the mouse option that the cursor moved onto or clicked this
+/// frame; hovering focuses a row and clicking acts like Enter on it. AI_CODE
+pub(super) fn input(
+    document: &mut EditorDocument,
+    keys: &ButtonInput<KeyCode>,
+    entered: Option<usize>,
+    clicked: Option<usize>,
+) {
     let Some(mut draft) = document.bulk_edit.take() else { return };
     if keys.just_pressed(KeyCode::Escape) { document.status = "Bulk edit canceled".into(); return; }
     let rows = rows(document, &draft);
     if keys.just_pressed(KeyCode::ArrowUp) { draft.focus = (draft.focus + rows.len() - 1) % rows.len(); }
     if keys.just_pressed(KeyCode::ArrowDown) { draft.focus = (draft.focus + 1) % rows.len(); }
+    if let Some(option) = entered.or(clicked).filter(|option| *option < rows.len()) {
+        draft.focus = option;
+    }
+    let activate = keys.just_pressed(KeyCode::Enter)
+        || clicked.is_some_and(|option| option < rows.len());
     let row = rows[draft.focus].1;
-    if row == "apply" && keys.just_pressed(KeyCode::Enter) {
+    if row == "apply" && activate {
         let track = &document.chart.tracks[document.track_focus];
         let edit = if track.kind == InstrumentKind::Percussion {
             track.kit.as_ref().and_then(|kit| kit.pieces.get(draft.piece))
@@ -492,7 +511,7 @@ pub(super) fn input(document: &mut EditorDocument, keys: &ButtonInput<KeyCode>) 
             Err(error) => document.status = error,
         }
     } else {
-        let direction = if keys.just_pressed(KeyCode::ArrowLeft) { -1 } else if keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::Enter) { 1 } else { 0 };
+        let direction = if keys.just_pressed(KeyCode::ArrowLeft) { -1 } else if keys.just_pressed(KeyCode::ArrowRight) || activate { 1 } else { 0 };
         if direction != 0 {
             let track = &document.chart.tracks[document.track_focus];
             match row {
@@ -961,6 +980,32 @@ fn bulk_percussion_uses_track_kit() {
     assert_eq!(serde_json::to_value(reloaded).unwrap(), json);
 }
 
+/// Mouse hover focuses a bulk row and a click on Apply commits the batch like Enter. AI_CODE
+#[test]
+fn bulk_menu_mouse_hover_focuses_and_click_applies() {
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    document.chart.tracks[0].notes =
+        serde_json::from_str(r#"[{"start":0,"length":4,"note":1}]"#).unwrap();
+    document.selection = Some(TabSelection { track: 0, anchor: 0, end: 0 });
+    open(&mut document).unwrap();
+    // Draft a one-semitone transpose so Apply has a valid batch to commit.
+    let draft = document.bulk_edit.as_mut().unwrap();
+    draft.mode = 2;
+    draft.value = 1;
+    let keys = ButtonInput::<KeyCode>::default();
+    let row_count = menu_row_count(&document);
+    // Hovering the Apply row focuses it without committing.
+    input(&mut document, &keys, Some(row_count - 1), None);
+    let draft = document.bulk_edit.as_ref().unwrap();
+    assert_eq!(draft.focus, row_count - 1);
+    assert_eq!(document.chart.tracks[0].notes[0].note(), Some(1));
+    // Clicking the Apply row commits the transpose and closes the menu.
+    input(&mut document, &keys, None, Some(row_count - 1));
+    assert!(document.bulk_edit.is_none());
+    assert_eq!(document.chart.tracks[0].notes[0].note(), Some(2));
+}
+
 /// Draft cancellation and invalid commits never mutate the chart or lose the user's draft. AI_CODE
 #[test]
 fn bulk_menu_cancels_and_retains_invalid_drafts() {
@@ -973,12 +1018,12 @@ fn bulk_menu_cancels_and_retains_invalid_drafts() {
     document.bulk_edit.as_mut().unwrap().focus = 2;
     let mut keys = ButtonInput::default();
     keys.press(KeyCode::Enter);
-    input(&mut document, &keys);
+    input(&mut document, &keys, None, None);
     assert!(document.bulk_edit.is_some());
     assert_eq!(serde_json::to_value(&document.chart).unwrap(), before);
     let mut keys = ButtonInput::default();
     keys.press(KeyCode::Escape);
-    input(&mut document, &keys);
+    input(&mut document, &keys, None, None);
     assert!(document.bulk_edit.is_none());
     assert_eq!(serde_json::to_value(&document.chart).unwrap(), before);
 }

@@ -105,10 +105,7 @@ pub(crate) fn load_charts() -> Vec<Chart> {
 
 /// AI_CODE
 pub(crate) fn setup_song_menu(mut commands: Commands) {
-    commands.insert_resource(SongMenuSelection {
-        selected: 0,
-        charts: load_charts(),
-    });
+    let charts = load_charts();
     commands.spawn((
         Text::new(""),
         TextFont {
@@ -122,9 +119,33 @@ pub(crate) fn setup_song_menu(mut commands: Commands) {
             left: Val::Px(80.0),
             ..default()
         },
+        // The chart entries start on text line 2, below the title and a blank line.
+        MenuMouse::block_bundle(2, charts.len()),
         SongMenuText,
         ChartEntity,
     ));
+    commands.insert_resource(SongMenuSelection {
+        selected: 0,
+        charts,
+    });
+}
+
+/// Start the countdown for the currently selected chart.
+///
+/// AI_CODE
+fn start_selected_chart(
+    menu: &SongMenuSelection,
+    commands: &mut Commands,
+    next_state: &mut NextState<AppState>,
+    time: &Time,
+) {
+    if let Some(chart) = menu.charts.get(menu.selected).cloned() {
+        commands.insert_resource(ChartSession {
+            chart,
+            started_at: time.elapsed_secs() + 5.0,
+        });
+        next_state.set(AppState::ChartCountdown);
+    }
 }
 
 /// AI_CODE
@@ -134,17 +155,12 @@ pub(crate) fn song_menu_input(
     mut commands: Commands,
     mut next_state: ResMut<NextState<AppState>>,
     time: Res<Time>,
+    menu_mouse: Query<&MenuMouse, With<SongMenuText>>,
 ) {
     for event in nav_events.read() {
         match event.kind {
             NavigationMessage::Select => {
-                if let Some(chart) = menu.charts.get(menu.selected).cloned() {
-                    commands.insert_resource(ChartSession {
-                        chart,
-                        started_at: time.elapsed_secs() + 5.0,
-                    });
-                    next_state.set(AppState::ChartCountdown);
-                }
+                start_selected_chart(&menu, &mut commands, &mut next_state, &time);
             }
             NavigationMessage::Back => {
                 next_state.set(AppState::Home);
@@ -160,6 +176,17 @@ pub(crate) fn song_menu_input(
             }
             _ => {}
         }
+    }
+    // The mouse follows the same selection: hovering highlights, clicking plays.
+    let (entered, clicked) = menu_mouse_state(&menu_mouse);
+    if let Some(option) = entered
+        .or(clicked)
+        .filter(|option| *option < menu.charts.len())
+    {
+        menu.selected = option;
+    }
+    if clicked.is_some_and(|option| option < menu.charts.len()) {
+        start_selected_chart(&menu, &mut commands, &mut next_state, &time);
     }
 }
 

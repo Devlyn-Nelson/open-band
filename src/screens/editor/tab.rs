@@ -241,11 +241,10 @@ fn tab_place_string(
 }
 
 /// Consume tie placement before endpoint resizing, deriving the continuation from its lane predecessor. AI_CODE
-fn tab_place_tie(document: &mut EditorDocument, tools: &SheetTools, tick: u32, lane: usize) -> bool {
+fn tab_place_tie(document: &mut EditorDocument, tools: &SheetTools, tick: u32, lane: usize, piece: Option<&str>) -> bool {
     if !tools.tied || tools.rest || tools.remove { return false; }
     document.tab_resize = None;
     document.tab_fret_string = None;
-    document.tab_percussion_lane = None;
     let Some(track) = document.chart.tracks.get(document.track_focus) else { return true };
     let layout = layout_track(&document.chart, track);
     let predecessor = layout.symbols.iter().filter(|symbol| {
@@ -254,6 +253,7 @@ fn tab_place_tie(document: &mut EditorDocument, tools: &SheetTools, tick: u32, l
             && symbol.start < tick
             && symbol.start.checked_add(symbol.duration) == Some(tick)
             && tab_lane_for_symbol(track, symbol) == Some(lane)
+            && piece.is_none_or(|name| matches!(&symbol.kind, NotationSymbolKind::Percussion { piece, .. } if piece == name))
     }).max_by_key(|symbol| symbol.start);
     let Some(predecessor) = predecessor else {
         document.status = "No preceding note ends here on this lane".into();
@@ -520,6 +520,63 @@ fn note_name(midi: u8) -> &'static str {
     NAMES[(midi % 12) as usize]
 }
 
+/// Return distinct nonempty symbols for lane-bound pieces in kit order. AI_CODE
+fn percussion_symbols(kit: &Kit) -> Vec<&str> {
+    let mut symbols = Vec::new();
+    for piece in &kit.pieces {
+        if piece.lane.is_some()
+            && piece.lane_span.is_none()
+            && let Some(symbol) = piece.symbol.as_deref().filter(|symbol| !symbol.is_empty())
+            && !symbols.contains(&symbol)
+        {
+            symbols.push(symbol);
+        }
+    }
+    symbols
+}
+
+/// Resolve the selected symbol against the current kit, defaulting to its first symbol. AI_CODE
+pub(super) fn selected_percussion_symbol<'a>(kit: &'a Kit, tools: &SheetTools) -> Option<&'a str> {
+    let symbols = percussion_symbols(kit);
+    symbols.iter().copied().find(|symbol| Some(*symbol) == tools.tab_percussion_symbol.as_deref())
+        .or_else(|| symbols.first().copied())
+}
+
+/// Advance the tab symbol selector without changing the sheet piece selection. AI_CODE
+pub(super) fn cycle_percussion_symbol(document: &EditorDocument, tools: &mut SheetTools) {
+    let Some(kit) = document.chart.tracks.get(document.track_focus)
+        .filter(|track| track.kind == InstrumentKind::Percussion)
+        .and_then(|track| track.kit.as_ref()) else { return };
+    let symbols = percussion_symbols(kit);
+    if let Some(selected) = selected_percussion_symbol(kit, tools)
+        && let Some(index) = symbols.iter().position(|symbol| *symbol == selected)
+    {
+        tools.tab_percussion_symbol = Some(symbols[(index + 1) % symbols.len()].to_owned());
+    }
+}
+
+/// Resolve exactly one piece; ambiguous assignments cannot be placed accidentally. AI_CODE
+fn tab_percussion_piece(kit: &Kit, lane: Option<usize>, symbol: Option<&str>) -> Option<usize> {
+    let mut matches = kit.pieces.iter().enumerate().filter(|(_, piece)| match lane {
+        Some(lane) => piece.lane == Some(lane) && piece.lane_span.is_none()
+            && symbol.is_some() && piece.symbol.as_deref() == symbol,
+        None => piece.lane_span.as_deref() == Some("yellow"),
+    });
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
+/// Cycle the focused percussion symbol without consuming Ctrl+P. AI_CODE
+fn tab_piece_input(document: &EditorDocument, tools: &mut SheetTools, keyboard: &ButtonInput<KeyCode>) {
+    if !keyboard.just_pressed(KeyCode::KeyP)
+        || keyboard.pressed(KeyCode::ControlLeft)
+        || keyboard.pressed(KeyCode::ControlRight)
+    {
+        return;
+    }
+    cycle_percussion_symbol(document, tools);
+}
+
 /// Render and edit the focused track as a vertical, top-to-bottom tab view.
 ///
 /// AI_CODE
@@ -552,6 +609,7 @@ pub(crate) fn tab_view_system(
         }
         return;
     }
+    tab_piece_input(&document, &mut tools, &keyboard);
     if keyboard.just_pressed(KeyCode::F10) {
         tools.remove = !tools.remove;
     }
@@ -634,7 +692,10 @@ pub(crate) fn tab_view_system(
             Color::srgb(0.55, 0.60, 0.63),
         );
         let name = if percussion {
-            format!("L{}", lane + 1)
+            track.kit.as_ref()
+                .and_then(|kit| tab_percussion_piece(kit, Some(lane), selected_percussion_symbol(kit, &tools))
+                    .map(|index| kit.pieces[index].name.clone()))
+                .unwrap_or_else(|| "N/A".into())
         } else if track.kind == InstrumentKind::Voice {
             "VOICE".into()
         } else {
@@ -658,7 +719,9 @@ pub(crate) fn tab_view_system(
             Color::srgb(0.79, 0.63, 0.31),
         );
         next_labels.push((
-            "SPAN".into(),
+            track.kit.as_ref()
+                .and_then(|kit| tab_percussion_piece(kit, None, None).map(|index| kit.pieces[index].name.clone()))
+                .unwrap_or_else(|| "N/A".into()),
             span_x,
             top + 20.0,
             Color::srgb(0.92, 0.94, 0.88),
@@ -972,7 +1035,15 @@ pub(crate) fn tab_view_system(
             return;
         }
         if mouse.just_pressed(MouseButton::Left) {
-            if tab_place_tie(&mut document, &tools, snapped, usize::MAX) { return; }
+            let piece = track.kit.as_ref().and_then(|kit| tab_percussion_piece(kit, None, None));
+            if tools.tied {
+                let Some(index) = piece else {
+                    document.status = "No unique yellow lane-span piece assigned".into();
+                    return;
+                };
+                let name = &track.kit.as_ref().unwrap().pieces[index].name;
+                if tab_place_tie(&mut document, &tools, snapped, usize::MAX, Some(name)) { return; }
+            }
             if let Some(symbol) = layout.symbols.iter().find(|symbol| {
                 matches!(
                     symbol.kind,
@@ -990,18 +1061,11 @@ pub(crate) fn tab_view_system(
                 });
                 return;
             }
-            let Some(piece) = track
-                .kit
-                .as_ref()
-                .and_then(|kit| kit.pieces.get(tools.piece_index % kit.pieces.len().max(1)))
-            else {
+            let Some(index) = piece else {
+                document.status = "No unique yellow lane-span piece assigned".into();
                 return;
             };
-            if piece.lane_span.is_some() {
-                super::sheet_edit_percussion_at_tick(&mut document, snapped, 0, &tools);
-            } else {
-                document.status = "Cycle PIECE to a lane-spanning kit piece".into();
-            }
+            super::sheet_edit_percussion_piece_at_tick(&mut document, snapped, 0, &tools, index);
         }
         return;
     }
@@ -1041,7 +1105,21 @@ pub(crate) fn tab_view_system(
         return;
     }
     if mouse.just_pressed(MouseButton::Left) {
-        if tab_place_tie(&mut document, &tools, snapped, lane) { return; }
+        let piece = track.kit.as_ref().and_then(|kit| {
+            tab_percussion_piece(kit, Some(lane), selected_percussion_symbol(kit, &tools))
+        });
+        if tools.tied {
+            let name = if percussion {
+                let Some(index) = piece else {
+                    document.status = format!("No unique piece assigned to lane {} for this symbol", lane + 1);
+                    return;
+                };
+                Some(track.kit.as_ref().unwrap().pieces[index].name.as_str())
+            } else {
+                None
+            };
+            if tab_place_tie(&mut document, &tools, snapped, lane, name) { return; }
+        }
         if let Some(symbol) = layout.symbols.iter().find(|symbol| {
             tab_lane_for_symbol(&track, symbol) == Some(lane)
                 && symbol.start.saturating_add(symbol.duration) > symbol.start
@@ -1056,33 +1134,12 @@ pub(crate) fn tab_view_system(
             return;
         }
         if percussion {
-            let Some(kit) = track.kit.as_ref() else {
+            let Some(index) = piece else {
+                document.status = format!("No unique piece assigned to lane {} for this symbol", lane + 1);
                 return;
             };
-            let pieces = kit
-                .pieces
-                .iter()
-                .enumerate()
-                .filter(|(_, piece)| piece.lane == Some(lane))
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>();
-            if pieces.len() > 1 {
-                if document.tab_percussion_lane != Some(lane) {
-                    document.tab_percussion_lane = Some(lane);
-                    document.status = format!(
-                        "Shared lane: choose a matching piece with PIECE, then click lane {} again",
-                        lane + 1
-                    );
-                    return;
-                }
-                if !pieces.contains(&tools.piece_index) {
-                    document.status = "Selected piece is not on this lane; cycle PIECE".into();
-                    return;
-                }
-            }
-            document.tab_percussion_lane = None;
             document.current_tick = snapped;
-            super::sheet_edit_percussion_at_tick(&mut document, snapped, lane, &tools);
+            super::sheet_edit_percussion_piece_at_tick(&mut document, snapped, lane, &tools, index);
         } else if track.kind == InstrumentKind::Voice {
             document.current_tick = snapped;
             document.event_focus = 0;
@@ -1097,6 +1154,66 @@ pub(crate) fn tab_view_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Symbol selection follows the kit and resolves each lane independently. AI_CODE
+    #[test]
+    fn percussion_symbol_selection_maps_lanes_and_yellow_span() {
+        let mut document = new_chart_document();
+        document.chart.tracks.push(new_track(InstrumentKind::Percussion));
+        let mut tools = SheetTools::default();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::KeyP);
+        let kit = document.chart.tracks[0].kit.as_ref().unwrap();
+        assert_eq!(percussion_symbols(kit), vec!["tom", "hihat", "cymbal"]);
+        assert_eq!(selected_percussion_symbol(kit, &tools), Some("tom"));
+        let name = |kit: &Kit, lane, symbol| {
+            tab_percussion_piece(kit, lane, symbol).map(|index| kit.pieces[index].name.clone())
+        };
+        assert_eq!(name(kit, Some(0), Some("tom")).as_deref(), Some("snare"));
+        assert_eq!(name(kit, Some(1), Some("tom")).as_deref(), Some("tom1"));
+        assert_eq!(name(kit, Some(1), Some("hihat")).as_deref(), Some("hihat"));
+        assert_eq!(name(kit, Some(1), Some("cymbal")), None);
+        assert_eq!(name(kit, Some(2), Some("cymbal")).as_deref(), Some("ride"));
+        assert_eq!(name(kit, None, None).as_deref(), Some("kick"));
+
+        tab_piece_input(&document, &mut tools, &keys);
+        assert_eq!(selected_percussion_symbol(kit, &tools), Some("hihat"));
+        tab_piece_input(&document, &mut tools, &keys);
+        assert_eq!(selected_percussion_symbol(kit, &tools), Some("cymbal"));
+        keys.press(KeyCode::ControlLeft);
+        tab_piece_input(&document, &mut tools, &keys);
+        assert_eq!(selected_percussion_symbol(kit, &tools), Some("cymbal"));
+        keys.release(KeyCode::ControlLeft);
+        tab_piece_input(&document, &mut tools, &keys);
+        assert_eq!(selected_percussion_symbol(kit, &tools), Some("tom"));
+
+        let kit = document.chart.tracks[0].kit.as_mut().unwrap();
+        kit.pieces.push(KitPiece { name: "extra".into(), trigger: "midi:60".into(), lane: Some(0),
+            lane_span: None, symbol: Some("bell".into()) });
+        assert_eq!(percussion_symbols(kit), vec!["tom", "hihat", "cymbal", "bell"]);
+        assert_eq!(name(kit, Some(0), Some("bell")).as_deref(), Some("extra"));
+        kit.pieces.push(KitPiece { name: "duplicate".into(), trigger: "midi:61".into(), lane: Some(0),
+            lane_span: None, symbol: Some("bell".into()) });
+        assert_eq!(name(kit, Some(0), Some("bell")), None);
+    }
+
+    /// The resolved lane and yellow span pieces place the named notes independently of the sheet selector. AI_CODE
+    #[test]
+    fn percussion_tab_places_resolved_lane_and_span_pieces() {
+        let mut document = new_chart_document();
+        document.chart.tracks.push(new_track(InstrumentKind::Percussion));
+        let mut tools = SheetTools::default();
+        tools.piece_index = 0;
+        tools.tab_percussion_symbol = Some("cymbal".into());
+        let kit = document.chart.tracks[0].kit.as_ref().unwrap();
+        let lane = tab_percussion_piece(kit, Some(2), selected_percussion_symbol(kit, &tools)).unwrap();
+        let kick = tab_percussion_piece(kit, None, None).unwrap();
+        assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 0, 2, &tools, lane));
+        assert!(super::super::sheet_edit_percussion_piece_at_tick(&mut document, 960, 0, &tools, kick));
+        assert!(matches!(&document.chart.tracks[0].notes[0].content, NoteContent::Percussive { piece } if piece == "ride"));
+        assert!(matches!(&document.chart.tracks[0].notes[1].content, NoteContent::Percussive { piece } if piece == "kick"));
+        assert_eq!(tools.piece_index, 0);
+    }
 
     /// Focused lanes stay in the left half while reference ticks share the exact vertical axis. AI_CODE
     #[test]
@@ -1128,7 +1245,7 @@ mod tests {
         tools.dots = 1;
         tools.tuplet = Some(Tuplet { actual: 3, normal: 2 });
         document.checkpoint();
-        assert!(tab_place_tie(&mut document, &tools, end, 0));
+        assert!(tab_place_tie(&mut document, &tools, end, 0, None));
         assert!(document.tab_resize.is_none());
         assert!(document.tab_fret_string.is_none());
         let track = &document.chart.tracks[0];
@@ -1143,7 +1260,7 @@ mod tests {
         assert_ne!(continuation.id, source.id);
         assert_eq!(track.ties.len(), 1);
         assert_eq!(layout_track(&document.chart, track).ties.len(), 1);
-        assert!(tab_place_tie(&mut document, &tools, end, 0));
+        assert!(tab_place_tie(&mut document, &tools, end, 0, None));
         assert_eq!(document.chart.tracks[0].notes.len(), 2);
         document.checkpoint();
         document.restore_history(false);
@@ -1160,12 +1277,12 @@ mod tests {
         tab_place_string(&mut document, &tools, 0, 0, 5);
         document.dirty = false;
         tools.tied = true;
-        assert!(tab_place_tie(&mut document, &tools, 960, 1));
-        assert!(tab_place_tie(&mut document, &tools, 480, 0));
+        assert!(tab_place_tie(&mut document, &tools, 960, 1, None));
+        assert!(tab_place_tie(&mut document, &tools, 480, 0, None));
         assert_eq!(document.chart.tracks[0].notes.len(), 1);
         assert!(!document.dirty);
         tools.tied = false;
-        assert!(!tab_place_tie(&mut document, &tools, 960, 0));
+        assert!(!tab_place_tie(&mut document, &tools, 960, 0, None));
     }
 
     /// Tab insertion uses shared lengths, dots, tuplets, ties, and explicit rest tools. AI_CODE

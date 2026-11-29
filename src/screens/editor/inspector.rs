@@ -518,8 +518,15 @@ fn clear(menu: &mut EventInspector, row: &Field) {
     }
 }
 
-/// Handle the field menu before global navigation or instrument tools can consume its keys. AI_CODE
-pub(super) fn input(document: &mut EditorDocument, keyboard: &ButtonInput<KeyCode>) {
+/// Handle the field menu before global navigation or instrument tools can consume its keys.
+/// `entered`/`clicked` carry the mouse option that the cursor moved onto or clicked this
+/// frame; hovering focuses a row and clicking acts like Enter on it. AI_CODE
+pub(super) fn input(
+    document: &mut EditorDocument,
+    keyboard: &ButtonInput<KeyCode>,
+    entered: Option<usize>,
+    clicked: Option<usize>,
+) {
     let Some(mut menu) = document.inspector.take() else {
         return;
     };
@@ -546,6 +553,11 @@ pub(super) fn input(document: &mut EditorDocument, keyboard: &ButtonInput<KeyCod
     if keyboard.just_pressed(KeyCode::PageDown) {
         menu.focus = (menu.focus + 10).min(rows.len() - 1);
     }
+    if let Some(option) = entered.or(clicked).filter(|option| *option < rows.len()) {
+        menu.focus = option;
+    }
+    let activate = keyboard.just_pressed(KeyCode::Enter)
+        || clicked.is_some_and(|option| option < rows.len());
     let row = &rows[menu.focus];
     if keyboard.just_pressed(KeyCode::Delete) {
         clear(&mut menu, row);
@@ -556,7 +568,7 @@ pub(super) fn input(document: &mut EditorDocument, keyboard: &ButtonInput<KeyCod
     if keyboard.just_pressed(KeyCode::ArrowRight) {
         adjust(document, &mut menu, row, 1);
     }
-    if keyboard.just_pressed(KeyCode::Enter) {
+    if activate {
         match row.kind {
             FieldKind::Apply => {
                 match replace_score_section(document, menu.target, &menu.draft.to_string()) {
@@ -688,6 +700,19 @@ fn display_value(menu: &EventInspector, row: &Field) -> String {
         .as_str()
         .map(|text| text.replace('_', " "))
         .unwrap_or_else(|| value.to_string())
+}
+
+/// Per-line mouse map matching [`display`]'s visible page: rows begin on text line 3 and
+/// map to their absolute field indices. AI_CODE
+pub(super) fn mouse_lines(document: &EditorDocument) -> Vec<Option<usize>> {
+    let Some(menu) = &document.inspector else {
+        return Vec::new();
+    };
+    let rows = fields(document, menu);
+    let page_start = menu.focus / 10 * 10;
+    let mut lines = vec![None; 3];
+    lines.extend((page_start..rows.len().min(page_start + 10)).map(Some));
+    lines
 }
 
 /// Display a fixed-size page of fields, keeping long menus within the editor viewport. AI_CODE
@@ -935,7 +960,7 @@ fn note_menu_numeric_entry_validates_and_returns_to_menu() {
     document.inspector.as_mut().unwrap().focus = 2;
     let mut keys = ButtonInput::<KeyCode>::default();
     keys.press(KeyCode::Enter);
-    input(&mut document, &keys);
+    input(&mut document, &keys, None, None);
     assert!(matches!(
         document.text_entry.as_ref().unwrap().target,
         EditorTextTarget::InspectorValue
@@ -978,17 +1003,53 @@ fn note_menu_invalid_apply_retains_draft() {
     let mut keys = ButtonInput::<KeyCode>::default();
     keys.press(KeyCode::End);
     keys.press(KeyCode::Enter);
-    input(&mut document, &keys);
+    input(&mut document, &keys, None, None);
     assert!(document.inspector.is_some());
     assert!(document.status.contains("tuplet"));
     assert_eq!(serde_json::to_string(&document.chart).unwrap(), before);
     keys.reset_all();
     keys.press(KeyCode::Home);
-    input(&mut document, &keys);
+    input(&mut document, &keys, None, None);
     let text = display(&document);
     assert!(text.0.contains("Dynamic"));
     assert!(text.0.contains("Quarter"));
     assert!(!text.0.contains("{\""));
+}
+
+/// Mouse hover focuses a field without touching the draft, and a click activates the row
+/// like Enter; the mouse map exposes the visible page starting at text line 3. AI_CODE
+#[test]
+fn note_menu_mouse_hover_focuses_and_click_activates() {
+    let mut document = new_chart_document();
+    document
+        .chart
+        .tracks
+        .push(new_track(InstrumentKind::Strings));
+    assert!(sheet_edit_pitch(
+        &mut document,
+        0,
+        61,
+        &SheetTools::default()
+    ));
+    open(
+        &mut document,
+        EditorTextTarget::ScoreNotation(EventSource::Track(0)),
+    )
+    .unwrap();
+    assert_eq!(mouse_lines(&document).get(3).copied().flatten(), Some(0));
+    let menu = document.inspector.as_ref().unwrap();
+    let dynamic = fields(&document, menu)
+        .iter()
+        .position(|row| row.path == "/dynamic")
+        .unwrap();
+    let keys = ButtonInput::<KeyCode>::default();
+    let before = document.inspector.as_ref().unwrap().draft["dynamic"].clone();
+    input(&mut document, &keys, Some(dynamic), None);
+    assert_eq!(document.inspector.as_ref().unwrap().focus, dynamic);
+    assert_eq!(document.inspector.as_ref().unwrap().draft["dynamic"], before);
+    input(&mut document, &keys, None, Some(dynamic));
+    assert_ne!(document.inspector.as_ref().unwrap().draft["dynamic"], before);
+    assert!(document.chart.tracks[0].notes[0].dynamic.is_none());
 }
 
 /// Kit-derived roll choices stay exclusive, and clearing hints preserves the percussion mapping. AI_CODE
