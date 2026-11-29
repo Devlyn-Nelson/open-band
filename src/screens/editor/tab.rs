@@ -217,25 +217,8 @@ fn tab_place_string(
         event.start == tick
             && event.voice == tools.voice
             && matches!(event.content, NoteContent::Pitched { note, .. } if note == pitch as u8)
-            && event.performance.is_none()
     }) {
-        event.performance = Some(PerformanceHints {
-            preferred_string: Some(string),
-            attack: None,
-            transition: None,
-            bend: None,
-            motion: None,
-            percussion_dynamics: None,
-            roll: None,
-            droll: None,
-            percussion_grace: None,
-            percussion_technique: None,
-            sticking: None,
-            hi_hat: None,
-            harmonic: None,
-            palm_mute: false,
-            vibrato: None,
-        });
+        event.performance.get_or_insert_with(PerformanceHints::default).preferred_string = Some(string);
     }
     true
 }
@@ -802,6 +785,7 @@ pub(crate) fn tab_view_system(
         };
         let text = match &symbol.kind {
             NotationSymbolKind::Pitched { pitch, .. } if track.kind == InstrumentKind::Voice => note_name(*pitch).to_owned(),
+            NotationSymbolKind::Pitched { .. } if symbol.notehead == Notehead::Unpitched => "X".into(),
             NotationSymbolKind::Pitched { pitch, .. } => {
                 let Some(lane) = lane else { continue };
                 track
@@ -842,6 +826,11 @@ pub(crate) fn tab_view_system(
         {
             gizmos.circle_2d(Vec2::new(x, ghost_y), if continuation { 13.0 } else { 23.0 }, Color::srgb(0.35, 0.9, 0.95));
         }
+        let text = if symbol.notehead == Notehead::Harmonic && track.kind == InstrumentKind::Strings {
+            format!("<{text}>")
+        } else {
+            text
+        };
         let slide = super::editor_source_event(&track, symbol.source)
             .and_then(|event| event.performance.as_ref())
             .is_some_and(|hints| hints.transition == Some(NoteTransition::Slide));
@@ -1092,6 +1081,8 @@ pub(crate) fn tab_view_system(
         } else if track.kind == InstrumentKind::Voice {
             document.current_tick = snapped;
             document.event_focus = 0;
+        } else if tools.notehead == Notehead::Unpitched {
+            tab_place_string(&mut document, &tools, snapped, lane, 0);
         } else {
             document.tab_fret_string = Some(lane);
             document.tab_fret_tick = snapped;
@@ -1103,6 +1094,65 @@ pub(crate) fn tab_view_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// String noteheads persist through placement, serialization and notation layout. AI_CODE
+    #[test]
+    fn string_noteheads_round_trip_and_keep_string_mapping() {
+        let mut document = new_chart_document();
+        ensure_editor_has_track(&mut document);
+        let mut tools = SheetTools::default();
+        tools.notehead = Notehead::Unpitched;
+        assert!(tab_place_string(&mut document, &tools, 0, 1, 0));
+        tools.notehead = Notehead::Harmonic;
+        assert!(tab_place_string(&mut document, &tools, 960, 0, 12));
+        let track = &document.chart.tracks[0];
+        assert_eq!(track.notes[0].performance.as_ref().unwrap().preferred_string, Some(1));
+        assert_eq!(track.notes[1].performance.as_ref().unwrap().preferred_string, Some(0));
+        assert_eq!(track.notes[1].performance.as_ref().unwrap().harmonic, Some(HarmonicKind::Natural));
+        let value = serde_json::to_value(&document.chart).unwrap();
+        assert_eq!(value["tracks"][0]["notes"][0]["notehead"], "unpitched");
+        assert_eq!(value["tracks"][0]["notes"][1]["notehead"], "harmonic");
+        let chart: Chart = serde_json::from_value(value).unwrap();
+        let layout = layout_track(&chart, &chart.tracks[0]);
+        assert_eq!(layout.symbols[0].notehead, Notehead::Unpitched);
+        assert_eq!(layout.symbols[1].notehead, Notehead::Harmonic);
+        assert_eq!(tab_lane_for_symbol(&chart.tracks[0], &layout.symbols[0]), Some(1));
+        assert_eq!(tab_lane_for_symbol(&chart.tracks[0], &layout.symbols[1]), Some(0));
+    }
+
+    /// Unpitched tab clicks place an X on the selected string without a fret dialog. AI_CODE
+    #[test]
+    fn unpitched_tab_click_places_note_without_fret_dialog() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::gizmos::{AppGizmoBuilder, config::DefaultGizmoConfigGroup};
+        use bevy::window::PrimaryWindow;
+
+        let mut document = new_chart_document();
+        ensure_editor_has_track(&mut document);
+        document.view_mode = EditorViewMode::Tab;
+        let mut tools = SheetTools::default();
+        tools.notehead = Notehead::Unpitched;
+        let mut window = Window::default();
+        let (top, bottom) = tab_viewport_bounds(window.height());
+        window.set_cursor_position(Some(Vec2::new(100.0, window.height() / 2.0 - (top + bottom) / 2.0)));
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Left);
+        let mut app = App::new();
+        app.init_gizmo_group::<DefaultGizmoConfigGroup>()
+            .add_message::<MouseWheel>()
+            .insert_resource(document)
+            .insert_resource(tools)
+            .insert_resource(PersistentSettings::default())
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(mouse);
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.world_mut().run_system_once(tab_view_system).unwrap();
+        let document = app.world().resource::<EditorDocument>();
+        assert!(document.tab_fret_string.is_none());
+        assert_eq!(document.chart.tracks[0].notes.len(), 1);
+        assert_eq!(document.chart.tracks[0].notes[0].notehead, Notehead::Unpitched);
+        assert_eq!(document.chart.tracks[0].notes[0].performance.as_ref().unwrap().preferred_string, Some(0));
+    }
 
     /// Clicking a percussion lane places a note without moving the tab viewport. AI_CODE
     #[test]

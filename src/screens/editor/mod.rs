@@ -344,6 +344,7 @@ pub(crate) enum EditorViewMode {
 #[derive(Resource)]
 pub(crate) struct SheetTools {
     pub(crate) duration: NoteValue,
+    pub(crate) notehead: Notehead,
     pub(crate) dots: u8,
     pub(crate) tuplet: Option<Tuplet>,
     pub(crate) rest: bool,
@@ -365,7 +366,8 @@ pub(crate) struct SheetTools {
 /// AI_CODE
 #[derive(Component, Clone, Copy)]
 pub(crate) enum SheetToolAction {
-    Duration(NoteValue),
+    Duration,
+    Notehead,
     Dots,
     Tuplet,
     Rest,
@@ -412,6 +414,7 @@ impl Default for SheetTools {
     fn default() -> Self {
         Self {
             duration: NoteValue::Quarter,
+            notehead: Notehead::Standard,
             dots: 0,
             tuplet: None,
             rest: false,
@@ -618,7 +621,7 @@ struct EditorNavigation {
 
 const EDITOR_NOTATION_FIELDS: &[&str] = &[
     "length", "voice", "staff", "dots", "tied", "tuplet", "chord", "dynamic",
-    "articulations", "stem", "grace", "spelling",
+    "articulations", "stem", "grace", "spelling", "notehead",
 ];
 
 /// Open a section-specific JSON editor using the same cursor and commit controls as event edits.
@@ -1125,7 +1128,9 @@ pub(super) fn sheet_edit_spelled_pitch_at_tick(
         articulations: tools.articulation.into_iter().collect(),
         stem: None,
         grace: None,
-        performance: None,
+        notehead: if track.kind == InstrumentKind::Strings && !tools.rest { tools.notehead } else { Notehead::Standard },
+        performance: (track.kind == InstrumentKind::Strings && !tools.rest && tools.notehead == Notehead::Harmonic)
+            .then(|| PerformanceHints { harmonic: Some(HarmonicKind::Natural), ..default() }),
         content: if tools.rest {
             NoteContent::Rest
         } else {
@@ -1387,6 +1392,7 @@ pub(super) fn sheet_edit_percussion_piece_at_tick(
         articulations: tools.articulation.into_iter().collect(),
         stem: None,
         grace: None,
+        notehead: Notehead::Standard,
         performance: None,
         content: NoteContent::Percussive { piece: piece_name },
     };
@@ -2430,11 +2436,8 @@ pub(crate) fn setup_editor(mut commands: Commands) {
     ));
     // \\/ AI_CODE \\
     let toolbar = [
-        ("WHOLE", SheetToolAction::Duration(NoteValue::Whole)),
-        ("HALF", SheetToolAction::Duration(NoteValue::Half)),
-        ("QUARTER", SheetToolAction::Duration(NoteValue::Quarter)),
-        ("EIGHTH", SheetToolAction::Duration(NoteValue::Eighth)),
-        ("16TH", SheetToolAction::Duration(NoteValue::Sixteenth)),
+        ("LENGTH", SheetToolAction::Duration),
+        ("HEAD", SheetToolAction::Notehead),
         ("DOT", SheetToolAction::Dots),
         ("TRIPLET", SheetToolAction::Tuplet),
         ("REST", SheetToolAction::Rest),
@@ -2587,7 +2590,12 @@ pub(crate) fn sheet_toolbar_input(
         }
         SheetToolAction::PlayPause => document.toggle_preview(),
         SheetToolAction::StopPreview => document.stop_preview(),
-        SheetToolAction::Duration(value) => tools.duration = *value,
+        SheetToolAction::Duration => tools.duration = cycle_snap_interval(tools.duration, 1),
+        SheetToolAction::Notehead => tools.notehead = match tools.notehead {
+            Notehead::Standard => Notehead::Unpitched,
+            Notehead::Unpitched => Notehead::Harmonic,
+            Notehead::Harmonic => Notehead::Standard,
+        },
         SheetToolAction::Dots => tools.dots = (tools.dots + 1) % 4,
         SheetToolAction::Tuplet => {
             tools.tuplet = if tools.tuplet.is_some() {
@@ -2707,10 +2715,8 @@ pub(crate) fn sheet_toolbar_display(
     for (action, mut background, mut visibility, mut text, mut node) in &mut buttons {
         let slot = if document.view_mode == EditorViewMode::Tab {
             match action {
-                SheetToolAction::Duration(value) => Some(match value {
-                    NoteValue::Whole => 0, NoteValue::Half => 1, NoteValue::Quarter => 2,
-                    NoteValue::Eighth => 3, NoteValue::Sixteenth => 4,
-                }),
+                SheetToolAction::Duration => Some(0),
+                SheetToolAction::Notehead => Some(1),
                 SheetToolAction::Dots => Some(5), SheetToolAction::Tuplet => Some(6),
                 SheetToolAction::Rest => Some(7), SheetToolAction::Tie => Some(8),
                 SheetToolAction::Remove => Some(9), SheetToolAction::Piece => Some(10),
@@ -2722,10 +2728,8 @@ pub(crate) fn sheet_toolbar_display(
             }
         } else {
             Some(match action {
-                SheetToolAction::Duration(value) => match value {
-                    NoteValue::Whole => 0, NoteValue::Half => 1, NoteValue::Quarter => 2,
-                    NoteValue::Eighth => 3, NoteValue::Sixteenth => 4,
-                },
+                SheetToolAction::Duration => 0,
+                SheetToolAction::Notehead => 1,
                 SheetToolAction::Dots => 5, SheetToolAction::Tuplet => 6,
                 SheetToolAction::Rest => 7, SheetToolAction::Tie => 8, SheetToolAction::Remove => 9,
                 SheetToolAction::Voice => 10, SheetToolAction::Dynamic => 11,
@@ -2738,13 +2742,16 @@ pub(crate) fn sheet_toolbar_display(
                 _ => 0,
             })
         };
+        let slot = slot.map(|slot| if slot >= 5 { slot - 3 } else { slot });
         if let Some(slot) = slot {
             node.left = Val::Percent((slot % 12) as f32 * (100.0 / 12.0) + 0.25);
             node.top = Val::Px(8.0 + (slot / 12) as f32 * 34.0);
         }
         let action_visible = match action {
             SheetToolAction::Slide => true,
-            SheetToolAction::Duration(_) | SheetToolAction::Dots | SheetToolAction::Tuplet
+            SheetToolAction::Notehead => document.chart.tracks.get(document.track_focus)
+                .is_some_and(|track| track.kind == InstrumentKind::Strings),
+            SheetToolAction::Duration | SheetToolAction::Dots | SheetToolAction::Tuplet
             | SheetToolAction::Rest | SheetToolAction::Tie => true,
             SheetToolAction::SelectRange | SheetToolAction::BulkEdit => true,
             SheetToolAction::Remove
@@ -2779,7 +2786,8 @@ pub(crate) fn sheet_toolbar_display(
             SheetToolAction::BulkEdit => !bulk::selected_sources(&document).is_empty(),
             SheetToolAction::PlayPause => document.playback.playing,
             SheetToolAction::StopPreview => false,
-            SheetToolAction::Duration(value) => tools.duration == *value,
+            SheetToolAction::Duration => false,
+            SheetToolAction::Notehead => tools.notehead != Notehead::Standard,
             SheetToolAction::Dots => tools.dots > 0,
             SheetToolAction::Tuplet => tools.tuplet.is_some(),
             SheetToolAction::Rest => tools.rest,
@@ -2796,6 +2804,12 @@ pub(crate) fn sheet_toolbar_display(
             SheetToolAction::SheetDivisionDown | SheetToolAction::SheetDivisionUp => false,
         };
         match action {
+            SheetToolAction::Duration => {
+                *text = Text::new(format!("LENGTH {}", snap_interval_label(tools.duration)));
+            }
+            SheetToolAction::Notehead => {
+                *text = Text::new(format!("HEAD {:?}", tools.notehead));
+            }
             SheetToolAction::PlayPause => {
                 *text = Text::new(if document.playback.playing { "PAUSE" } else { "PLAY" });
             }
@@ -2840,6 +2854,44 @@ pub(crate) fn sheet_toolbar_display(
             Color::srgb(0.13, 0.18, 0.19)
         });
     }
+}
+
+/// Toolbar activation cycles duration and string notehead choices without changing other tools. AI_CODE
+#[test]
+fn editor_toolbar_cycles_duration_and_notehead() {
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    let mut app = App::new();
+    app.insert_resource(document)
+        .insert_resource(SheetTools::default())
+        .insert_resource(PersistentSettings::default())
+        .add_observer(sheet_toolbar_input);
+    let duration = app.world_mut().spawn(SheetToolAction::Duration).id();
+    let notehead = app.world_mut().spawn(SheetToolAction::Notehead).id();
+    for expected in [NoteValue::Eighth, NoteValue::Sixteenth, NoteValue::Whole, NoteValue::Half, NoteValue::Quarter] {
+        app.world_mut().trigger(Activate { entity: duration });
+        assert_eq!(app.world().resource::<SheetTools>().duration, expected);
+    }
+    for expected in [Notehead::Unpitched, Notehead::Harmonic, Notehead::Standard] {
+        app.world_mut().trigger(Activate { entity: notehead });
+        assert_eq!(app.world().resource::<SheetTools>().notehead, expected);
+    }
+}
+
+/// Sheet placement saves the selected string notehead and natural harmonic hint. AI_CODE
+#[test]
+fn sheet_string_notehead_placement() {
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    let mut tools = SheetTools::default();
+    tools.notehead = Notehead::Unpitched;
+    assert!(sheet_edit_spelled_pitch_at_tick(&mut document, 0, 40, None, &tools));
+    tools.notehead = Notehead::Harmonic;
+    assert!(sheet_edit_spelled_pitch_at_tick(&mut document, 960, 52, None, &tools));
+    let track = &document.chart.tracks[0];
+    assert_eq!(track.notes[0].notehead, Notehead::Unpitched);
+    assert_eq!(track.notes[1].notehead, Notehead::Harmonic);
+    assert_eq!(track.notes[1].performance.as_ref().unwrap().harmonic, Some(HarmonicKind::Natural));
 }
 
 /// AI_CODE

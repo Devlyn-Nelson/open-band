@@ -418,7 +418,7 @@ pub(crate) struct PitchMotion {
 /// These are deliberately separate from score pitch, rhythm, spelling, and notation.
 ///
 /// AI_CODE
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PerformanceHints {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -942,6 +942,16 @@ pub(crate) enum NoteContent {
     Rest,
 }
 
+/// Written string notehead shape, independent of the reference pitch. AI_CODE
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Notehead {
+    #[default]
+    Standard,
+    Unpitched,
+    Harmonic,
+}
+
 /// AI_CODE
 #[derive(Clone, Debug)]
 pub(crate) struct ChartEvent {
@@ -959,11 +969,23 @@ pub(crate) struct ChartEvent {
     pub(crate) articulations: Vec<Articulation>,
     pub(crate) stem: Option<StemDirection>,
     pub(crate) grace: Option<GraceSpec>,
+    pub(crate) notehead: Notehead,
     pub(crate) performance: Option<PerformanceHints>,
     pub(crate) content: NoteContent,
 }
 
 impl ChartEvent {
+    /// Resolve older harmonic performance hints to their conventional written shape. AI_CODE
+    pub(crate) fn written_notehead(&self) -> Notehead {
+        if self.notehead == Notehead::Standard
+            && self.performance.as_ref().is_some_and(|hints| hints.harmonic.is_some())
+        {
+            Notehead::Harmonic
+        } else {
+            self.notehead
+        }
+    }
+
     /// The nominal notated duration in ticks, before following any tie chain.
     ///
     /// AI_CODE
@@ -1076,6 +1098,8 @@ struct ChartEventFields {
     stem: Option<StemDirection>,
     #[serde(default)]
     grace: Option<GraceSpec>,
+    #[serde(default)]
+    notehead: Notehead,
     #[serde(default)]
     performance: Option<PerformanceInput>,
     #[serde(default)]
@@ -1262,6 +1286,7 @@ impl<'de> Deserialize<'de> for ChartEvent {
             articulations: fields.articulations,
             stem: fields.stem,
             grace: fields.grace,
+            notehead: fields.notehead,
             performance,
             content,
         })
@@ -1300,6 +1325,8 @@ impl Serialize for ChartEvent {
             stem: Option<StemDirection>,
             #[serde(skip_serializing_if = "Option::is_none")]
             grace: Option<GraceSpec>,
+            #[serde(skip_serializing_if = "notehead_is_standard")]
+            notehead: Notehead,
             #[serde(skip_serializing_if = "Option::is_none")]
             performance: Option<&'a PerformanceHints>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -1313,6 +1340,9 @@ impl Serialize for ChartEvent {
         }
         fn is_zero(value: &u8) -> bool {
             *value == 0
+        }
+        fn notehead_is_standard(value: &Notehead) -> bool {
+            *value == Notehead::Standard
         }
         fn is_false(value: &bool) -> bool {
             !*value
@@ -1347,6 +1377,7 @@ impl Serialize for ChartEvent {
             articulations: &self.articulations,
             stem: self.stem,
             grace: self.grace.clone(),
+            notehead: self.notehead,
             performance: self.performance.as_ref(),
             note,
             spelling,

@@ -338,10 +338,60 @@
           "start": 6960,
           "length": 8,
           "dots": 1,
+          "chord": "chord-event-000009",
           "performance": {
             "preferred_string": 5
           },
           "note": 69
+        },
+        {
+          "id": "event-000013",
+          "start": 6720,
+          "length": 16,
+          "chord": "chord-event-000007",
+          "notehead": "harmonic",
+          "performance": {
+            "harmonic": "natural"
+          },
+          "note": 74,
+          "spelling": {
+            "step": "D",
+            "alter": 0,
+            "octave": 5
+          }
+        },
+        {
+          "id": "event-000014",
+          "start": 6720,
+          "length": 16,
+          "chord": "chord-event-000007",
+          "notehead": "harmonic",
+          "performance": {
+            "harmonic": "natural"
+          },
+          "note": 77,
+          "spelling": {
+            "step": "F",
+            "alter": 0,
+            "octave": 5
+          }
+        },
+        {
+          "id": "event-000015",
+          "start": 6960,
+          "length": 8,
+          "dots": 1,
+          "chord": "chord-event-000009",
+          "notehead": "harmonic",
+          "performance": {
+            "harmonic": "natural"
+          },
+          "note": 77,
+          "spelling": {
+            "step": "F",
+            "alter": 0,
+            "octave": 5
+          }
         }
       ],
       "ties": [
@@ -352,6 +402,10 @@
         {
           "from": "event-000008",
           "to": "event-000009"
+        },
+        {
+          "from": "event-000014",
+          "to": "event-000015"
         }
       ],
       "slurs": [],

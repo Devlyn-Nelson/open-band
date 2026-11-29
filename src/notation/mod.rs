@@ -884,6 +884,7 @@ pub(crate) struct NotationSymbol {
     pub(crate) articulations: Vec<Articulation>,
     pub(crate) stem: Option<StemDirection>,
     pub(crate) grace: Option<GraceSpec>,
+    pub(crate) notehead: Notehead,
     pub(crate) kind: NotationSymbolKind,
 }
 
@@ -1056,6 +1057,7 @@ fn notation_symbols(
                 articulations: note.articulations.clone(),
                 stem: note.stem,
                 grace: note.grace.clone(),
+                notehead: note.written_notehead(),
                 kind,
             }
         })

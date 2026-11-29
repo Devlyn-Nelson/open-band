@@ -192,8 +192,11 @@ audio only, not synthesized instrument-note playback, and uses the default audio
 output. Click dispatch is frame-driven; after a long stalled frame, missed beats are
 coalesced instead of sounding in a burst.
 
-Tab view also exposes the whole/half/quarter/eighth/sixteenth duration palette and
-the shared `DOT`, `TRIPLET`, `REST`, and `TIE` toolbar controls. These settings carry
+The `LENGTH` button cycles whole, half, quarter, eighth, and sixteenth notes. String
+tracks also have a `HEAD` button cycling standard, unpitched, and harmonic noteheads.
+In tab, unpitched notes are placed directly on a string as `X`; harmonic notes use the
+fret picker and appear as `<fret>`. The shared `DOT`, `TRIPLET`, `REST`, and `TIE` controls
+are also available. These settings carry
 between sheet and tab and apply to newly placed notes. `REST` places an explicit
 rest directly at the snapped time without opening a fret dialog; rests appear as
 `REST` badges on the first lane and can be removed with the removal tool. `TIE`
@@ -280,6 +283,9 @@ snap interval: up moves left (earlier), down moves right (later), clamped at tic
 Sheet mode shows a staff starting at the shared position, with visible measures expanding
 to fill the available window width while keeping beat spacing readable. Standard noteheads
 are hollow for whole/half notes and filled for quarter/eighth/sixteenth notes.
+Unpitched string notes use an X notehead and harmonics use a diamond. Existing notes
+with harmonic performance hints also display as diamonds. New harmonic notes default
+to a natural harmonic; the performance inspector can change the harmonic type.
 Noteheads are centered on their written lines/spaces for every voice. Whole rests
 hang below the fourth staff line; half rests sit above the middle line as solid blocks.
 Staccato dots and tenuto dashes sit just below the up-stem noteheads. Other articulation marks stack
@@ -305,7 +311,7 @@ In percussion tracks, `P` or the symbol button cycles the kit's lane-bound symbo
 Each staff line is labeled with its assigned piece for the selected symbol, or `N/A`;
 click an assigned line to place that piece. Separate lines below the staff place the
 kit's lane-span pieces, one line per span color, independent of the selected symbol.
-The clickable on-screen palette selects duration, dots, triplets,
+The clickable on-screen palette selects duration, string notehead, dots, triplets,
 rests, ties, place/remove, voice, dynamics, articulations, percussion pieces, and the slur
 tool. Keyboard shortcuts remain available: `F1`-`F5` for duration, `F6` for dots, `F7` for
 triplets, `F8` for rests, `F9` for automatic tie placement, `F10` for place/remove, `F11` for voice,
@@ -640,6 +646,10 @@ String events may also describe notation and intended performance guidance:
 }
 ```
 
+- `notehead`: optional `standard` (the default), `unpitched`, or `harmonic`.
+  Unpitched events retain a reference `note` for staff position and string mapping;
+  tab placement uses the selected open string. Current gameplay still treats that
+  reference pitch as a pitched target and does not detect unpitched attacks separately.
 - `performance.preferred_string`: optional zero-based preferred-string index.
 - `performance.attack`: `pluck` or `tap`; describes how the note starts.
 - `performance.transition`: `hammer_on`, `pull_off`, or `slide`; describes how the note connects
@@ -676,8 +686,8 @@ Additional string notation/performance metadata includes:
 - `performance.palm_mute`: boolean.
 - `performance.vibrato`: `normal`, `wide`, or `narrow`.
 
-These fields describe the written/tab part and optional playing guidance only; gameplay and
-visual rendering are deferred.
+These fields describe the written/tab part and optional playing guidance; gameplay behavior
+for these techniques is deferred.
 
 The track-level `capo` applies to tablature display and score interpretation; it does not
 alter the stored sounding pitch. Voice and staff numbers can be included alongside these fields when a track contains

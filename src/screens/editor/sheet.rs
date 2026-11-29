@@ -445,7 +445,12 @@ fn engraving_labels(
                                 _ => "",
                             })
                             .unwrap_or_default();
-                        labels.push(label(if tie_continuation { String::new() } else { format!("{fret}{hint}") }, x, tab_y, note_color));
+                        let fret_label = match symbol.notehead {
+                            Notehead::Standard => format!("{fret}{hint}"),
+                            Notehead::Unpitched => format!("X{hint}"),
+                            Notehead::Harmonic => format!("<{fret}>{hint}"),
+                        };
+                        labels.push(label(if tie_continuation { String::new() } else { fret_label }, x, tab_y, note_color));
                         labels.last_mut().unwrap().tab_end = Some(symbol.start.saturating_add(symbol.duration));
                     }
                 }
@@ -1418,6 +1423,16 @@ pub(crate) fn sheet_view_system(
             }
         }
         match &symbol.kind {
+            NotationSymbolKind::Pitched { .. } if symbol.notehead == Notehead::Unpitched => {
+                gizmos.line_2d(Vec2::new(x - 5.0, y - 5.0), Vec2::new(x + 5.0, y + 5.0), note_color);
+                gizmos.line_2d(Vec2::new(x - 5.0, y + 5.0), Vec2::new(x + 5.0, y - 5.0), note_color);
+            }
+            NotationSymbolKind::Pitched { .. } if symbol.notehead == Notehead::Harmonic => {
+                gizmos.line_2d(Vec2::new(x, y + 6.0), Vec2::new(x + 6.0, y), note_color);
+                gizmos.line_2d(Vec2::new(x + 6.0, y), Vec2::new(x, y - 6.0), note_color);
+                gizmos.line_2d(Vec2::new(x, y - 6.0), Vec2::new(x - 6.0, y), note_color);
+                gizmos.line_2d(Vec2::new(x - 6.0, y), Vec2::new(x, y + 6.0), note_color);
+            }
             NotationSymbolKind::Percussion {
                 symbol: Some(mark),
                 lane_span,
@@ -2083,6 +2098,28 @@ mod tests {
         assert_eq!(badges[1].y, sheet_tab_string_y(1, 1, open.len()));
         assert_eq!(badges[1].tab_end, Some(2880));
         assert_eq!(viewport.x_at_clamped(badges[1].tab_end.unwrap()), viewport.right);
+    }
+
+    /// Written noteheads and legacy harmonic hints appear in the sheet tablature. AI_CODE
+    #[test]
+    fn sheet_string_noteheads_and_tab_labels() {
+        let mut document = super::super::new_chart_document();
+        super::super::ensure_editor_has_track(&mut document);
+        let track = &mut document.chart.tracks[0];
+        let open = track.tuning.as_ref().unwrap().open_midi().unwrap();
+        track.notes = serde_json::from_value(serde_json::json!([
+            {"start":0,"length":4,"note":open[0],"notehead":"unpitched","performance":{"preferred_string":0}},
+            {"start":960,"length":4,"note":open[0] + 12,"performance":{"preferred_string":0,"harmonic":"natural"}},
+            {"start":1920,"length":4,"note":open[0] + 5,"notehead":"harmonic","performance":{"preferred_string":0}}
+        ])).unwrap();
+        let track = &document.chart.tracks[0];
+        let layout = layout_track(&document.chart, track);
+        assert_eq!(layout.symbols.iter().map(|symbol| symbol.notehead).collect::<Vec<_>>(),
+            vec![Notehead::Unpitched, Notehead::Harmonic, Notehead::Harmonic]);
+        let viewport = SheetViewport { left: -100.0, right: 200.0, start: 0, span: 2880 };
+        let labels = engraving_labels(track, &layout, viewport, false);
+        let badges = labels.iter().filter(|label| label.tab_end.is_some()).map(|label| label.text.as_str()).collect::<Vec<_>>();
+        assert_eq!(badges, vec!["X", "<12>", "<5>"]);
     }
 
     /// Bass F3 is centered on the fourth staff line and rectangular rests touch their lines. AI_CODE
