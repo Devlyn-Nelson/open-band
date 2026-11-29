@@ -1088,7 +1088,6 @@ pub(crate) fn tab_view_system(
                 document.status = format!("No unique percussion piece assigned to line {}", lane + 1);
                 return;
             };
-            document.current_tick = snapped;
             super::sheet_edit_percussion_piece_at_tick(&mut document, snapped, lane, &tools, index);
         } else if track.kind == InstrumentKind::Voice {
             document.current_tick = snapped;
@@ -1104,6 +1103,46 @@ pub(crate) fn tab_view_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clicking a percussion lane places a note without moving the tab viewport. AI_CODE
+    #[test]
+    fn percussion_tab_click_keeps_viewport_position() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::gizmos::{AppGizmoBuilder, config::DefaultGizmoConfigGroup};
+        use bevy::window::PrimaryWindow;
+
+        let mut document = new_chart_document();
+        document.chart.tracks.push(new_track(InstrumentKind::Percussion));
+        document.view_mode = EditorViewMode::Tab;
+        document.current_tick = 960;
+        let settings = PersistentSettings::default();
+        let mut window = Window::default();
+        let (top, bottom) = tab_viewport_bounds(window.height());
+        let span = tab_visible_span(document.chart.resolution, document.tab_beats_per_screen, window.height());
+        let clicked_tick = super::super::sheet::snap_sheet_tick(
+            &document.chart, document.current_tick + span / 2, settings.sheet_beat_divisions,
+        );
+        window.set_cursor_position(Some(Vec2::new(100.0, window.height() / 2.0 - (top + bottom) / 2.0)));
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Left);
+
+        let mut app = App::new();
+        app.init_gizmo_group::<DefaultGizmoConfigGroup>()
+            .add_message::<MouseWheel>()
+            .insert_resource(document)
+            .insert_resource(SheetTools::default())
+            .insert_resource(settings)
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(mouse);
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.world_mut().run_system_once(tab_view_system).unwrap();
+
+        let document = app.world().resource::<EditorDocument>();
+        assert_eq!(document.current_tick, 960);
+        assert!(clicked_tick > document.current_tick);
+        assert_eq!(document.chart.tracks[0].notes.len(), 1);
+        assert_eq!(document.chart.tracks[0].notes[0].start, clicked_tick);
+    }
 
     /// Both views use lane order and the actual span color from the kit. AI_CODE
     #[test]
