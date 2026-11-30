@@ -233,6 +233,17 @@ draft open. Select the entire tie chain when changing its pitch/piece. Rhythm, I
 relationships, and unrelated performance hints remain intact; stale preferred-string
 hints are cleared if a pitch change makes them unplayable. Each batch is one undo
 step. Applied score changes and undo/redo clear the range to avoid stale selections.
+
+Below Apply, the menu also offers **Repeats** and **Add repeat barlines** for every
+instrument kind. Repeats counts extra passes — entering 1 means the section plays
+2 times in total. Add repeat barlines snaps the selection outward to whole measures
+and inserts chart-level `repeat_start`/`repeat_end` markers (with `times` set to
+repeats + 1) around them, as one undo step. Because `structure` is chart-level, the
+repeat spans every track. Selections overlapping an existing repeat span are
+rejected; back-to-back repeats sharing a barline are allowed. Notes are not
+modified; a slide into the note that follows the repeated section keeps its
+destination hint and renders across the closing repeat barline. Playback and
+gameplay still do not expand repeats (see Score navigation below).
 `Ctrl+C` copies all selected notes in either view without changing the score.
 `Ctrl+V` requires a destination selection, removes its selected notes, and duplicates
 the copied notes with their earliest onset at the earlier selection boundary.
@@ -366,20 +377,23 @@ while finer divisions add progressively darker grey guides and
 allow syncopated note placement. Bar lines are brightest, beat lines darker, and subdivisions
 fade darker without going black. Density and beat divisions are saved in user settings and
 do not modify chart data.
-Tab mode renders the focused track vertically with time flowing downward. Bar and beat
+Tab mode renders the focused track vertically with time flowing upward: the song
+starts at the bottom and progresses toward the top, matching gameplay orientation.
+Bar and beat
 guides follow the active time signature. Unlabeled subdivision lines between beats use
 the same progressively darker grey colors as the sheet view. Pointer selection and note
 placement use the shared beat-division grid, including non-power-of-two divisions.
 Scroll the mouse
-wheel to traverse time; the view extends to the bottom of the window, and taller windows show
+wheel to traverse time (wheel up moves toward later ticks); the view extends to the
+bottom of the window, and taller windows show
 more of the song at the same note scale. Use `+` / `-` or the `ZOOM` toolbar buttons to
 change tab zoom density without changing the placement grid. The `SNAP` toolbar button
 cycles the legacy interval for time navigation and the resize minimum; `DIV -` / `DIV +`
 control pointer placement precision in both views. Click a string to choose a fret from
 the tuning-derived fret/note grid.
 In place mode, a circle marks the snapped insertion position on the hovered string/lane.
-Each note badge has a green duration bar extending downward to its end tick, with
-a short end cap. Bars extending beyond the visible window clip at the bottom edge.
+Each note badge has a green duration bar extending upward to its end tick, with
+a short end cap. Bars extending beyond the visible window clip at the top edge.
 The `PLACE/REMOVE` toolbar toggle and `F10` work in tab mode too. In remove mode,
 the outline surrounds the hovered note badge; click it to delete only that event,
 without choosing a fret or percussion piece. This also works on span-color lanes.

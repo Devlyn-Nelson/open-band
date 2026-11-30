@@ -174,60 +174,6 @@
           "note": 26
         },
         {
-          "id": "paste-event-000009",
-          "start": 12240,
-          "length": 16,
-          "performance": {
-            "preferred_string": 1
-          },
-          "note": 32
-        },
-        {
-          "id": "paste-event-000010",
-          "start": 12480,
-          "length": 8,
-          "performance": {
-            "preferred_string": 1
-          },
-          "note": 32
-        },
-        {
-          "id": "paste-event-000011",
-          "start": 12960,
-          "length": 8,
-          "performance": {
-            "preferred_string": 2
-          },
-          "note": 38
-        },
-        {
-          "id": "paste-event-000012",
-          "start": 13440,
-          "length": 4,
-          "performance": {
-            "preferred_string": 2
-          },
-          "note": 38
-        },
-        {
-          "id": "paste-event-000013",
-          "start": 14400,
-          "length": 8,
-          "performance": {
-            "preferred_string": 2
-          },
-          "note": 38
-        },
-        {
-          "id": "paste-event-000014",
-          "start": 14880,
-          "length": 8,
-          "performance": {
-            "preferred_string": 1
-          },
-          "note": 32
-        },
-        {
           "id": "event-000012",
           "start": 11040,
           "length": 8,
@@ -261,18 +207,6 @@
         {
           "from": "paste-event-000005",
           "to": "paste-event-000006"
-        },
-        {
-          "from": "paste-event-000009",
-          "to": "paste-event-000010"
-        },
-        {
-          "from": "paste-event-000011",
-          "to": "paste-event-000012"
-        },
-        {
-          "from": "paste-event-000012",
-          "to": "paste-event-000013"
         }
       ],
       "slurs": [],
@@ -308,6 +242,7 @@
           "start": 3840,
           "length": 2,
           "dots": 1,
+          "chord": "chord-event-000006",
           "performance": {
             "preferred_string": 4
           },
@@ -345,22 +280,6 @@
           "note": 69
         },
         {
-          "id": "event-000013",
-          "start": 6720,
-          "length": 16,
-          "chord": "chord-event-000007",
-          "notehead": "harmonic",
-          "performance": {
-            "harmonic": "natural"
-          },
-          "note": 74,
-          "spelling": {
-            "step": "D",
-            "alter": 0,
-            "octave": 5
-          }
-        },
-        {
           "id": "event-000014",
           "start": 6720,
           "length": 16,
@@ -392,6 +311,39 @@
             "alter": 0,
             "octave": 5
           }
+        },
+        {
+          "id": "event-000016",
+          "start": 3840,
+          "length": 2,
+          "dots": 1,
+          "chord": "chord-event-000006",
+          "notehead": "harmonic",
+          "performance": {
+            "harmonic": "natural"
+          },
+          "note": 74,
+          "spelling": {
+            "step": "D",
+            "alter": 0,
+            "octave": 5
+          }
+        },
+        {
+          "id": "event-000013",
+          "start": 6720,
+          "length": 16,
+          "chord": "chord-event-000007",
+          "notehead": "harmonic",
+          "performance": {
+            "harmonic": "natural"
+          },
+          "note": 74,
+          "spelling": {
+            "step": "D",
+            "alter": 0,
+            "octave": 5
+          }
         }
       ],
       "ties": [
@@ -406,6 +358,10 @@
         {
           "from": "event-000014",
           "to": "event-000015"
+        },
+        {
+          "from": "event-000016",
+          "to": "event-000013"
         }
       ],
       "slurs": [],

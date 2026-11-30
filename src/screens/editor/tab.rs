@@ -90,7 +90,8 @@ type TabNoteBadgeQuery<'world, 'state> = Query<
     ),
 >;
 
-/// Map a tick in the active tab window to a top-to-bottom coordinate.
+/// Map a tick in the active tab window to a bottom-to-top coordinate so the song
+/// starts at the bottom and progresses upward, matching gameplay orientation.
 ///
 /// AI_CODE
 fn tab_y(tick: u32, start: u32, span: u32, top: f32, bottom: f32) -> Option<f32> {
@@ -98,10 +99,10 @@ fn tab_y(tick: u32, start: u32, span: u32, top: f32, bottom: f32) -> Option<f32>
     if offset >= span || span == 0 {
         return None;
     }
-    Some(top - (top - bottom) * offset as f32 / span as f32)
+    Some(bottom + (top - bottom) * offset as f32 / span as f32)
 }
 
-/// Clip a note's duration endpoint to the bottom of the visible tab window.
+/// Clip a note's duration endpoint to the top of the visible tab window.
 ///
 /// AI_CODE
 fn tab_duration_end_y(start: u32, duration: u32, view_start: u32, span: u32, top: f32, bottom: f32) -> Option<f32> {
@@ -109,7 +110,7 @@ fn tab_duration_end_y(start: u32, duration: u32, view_start: u32, span: u32, top
     if duration == 0 {
         return None;
     }
-    Some(tab_y(start.saturating_add(duration), view_start, span, top, bottom).unwrap_or(bottom))
+    Some(tab_y(start.saturating_add(duration), view_start, span, top, bottom).unwrap_or(top))
 }
 
 /// Compute the visible tick span at the selected density for the available vertical space.
@@ -635,9 +636,10 @@ pub(crate) fn tab_view_system(
     let viewport_height = top - bottom;
     let span = tab_visible_span(resolution, document.tab_beats_per_screen, window.height());
     for event in wheel.read() {
+        // With time flowing upward, scrolling up reveals later ticks.
         let direction = match event.y.total_cmp(&0.0) {
-            std::cmp::Ordering::Greater => -1i64,
-            std::cmp::Ordering::Less => 1i64,
+            std::cmp::Ordering::Greater => 1i64,
+            std::cmp::Ordering::Less => -1i64,
             std::cmp::Ordering::Equal => 0,
         };
         let step = i64::from(snap_editor_tick(&document, resolution));
@@ -765,11 +767,11 @@ pub(crate) fn tab_view_system(
         let start = selection.anchor.min(selection.end).max(view_start);
         let end = selection.anchor.max(selection.end).min(view_start.saturating_add(span).saturating_sub(1));
         if start <= end {
-            let start_y = y_for_tick(start).unwrap_or(top);
-            let end_y = y_for_tick(end).unwrap_or(bottom);
+            let start_y = y_for_tick(start).unwrap_or(bottom);
+            let end_y = y_for_tick(end).unwrap_or(top);
             gizmos.rect_2d(
                 Vec2::new((left + right) / 2.0, (start_y + end_y) / 2.0),
-                Vec2::new(right - left + 60.0, (start_y - end_y).max(4.0)),
+                Vec2::new(right - left + 60.0, (end_y - start_y).max(4.0)),
                 Color::srgb(0.95, 0.73, 0.22),
             );
         }
@@ -945,7 +947,7 @@ pub(crate) fn tab_view_system(
         return;
     }
     let tick = document.current_tick.saturating_add(
-        ((top - position.y.clamp(bottom, top)) / viewport_height * span as f32) as u32,
+        ((position.y.clamp(bottom, top) - bottom) / viewport_height * span as f32) as u32,
     );
     let snapped = super::sheet::snap_sheet_tick(&document.chart, tick, settings.sheet_beat_divisions);
     if tools.slide {
@@ -1425,15 +1427,15 @@ mod tests {
         assert_eq!(tab_lane_for_symbol(&document.chart.tracks[0], &layout.symbols[0]), Some(0));
     }
 
-    /// Duration bars end at the authored tick or clip at the viewport boundary.
+    /// Duration bars end at the authored tick or clip at the viewport top.
     ///
     /// AI_CODE
     #[test]
     fn tab_duration_bars_follow_note_end_and_clip() {
-        assert_eq!(tab_duration_end_y(0, 480, 0, 1920, 100.0, -300.0), Some(0.0));
-        assert_eq!(tab_duration_end_y(0, 240, 0, 1920, 100.0, -300.0), Some(50.0));
-        assert_eq!(tab_duration_end_y(960, 1920, 0, 1920, 100.0, -300.0), Some(-300.0));
-        assert_eq!(tab_duration_end_y(0, 1920, 0, 1920, 100.0, -300.0), Some(-300.0));
+        assert_eq!(tab_duration_end_y(0, 480, 0, 1920, 100.0, -300.0), Some(-200.0));
+        assert_eq!(tab_duration_end_y(0, 240, 0, 1920, 100.0, -300.0), Some(-250.0));
+        assert_eq!(tab_duration_end_y(960, 1920, 0, 1920, 100.0, -300.0), Some(100.0));
+        assert_eq!(tab_duration_end_y(0, 1920, 0, 1920, 100.0, -300.0), Some(100.0));
         assert_eq!(tab_duration_end_y(0, 0, 0, 1920, 100.0, -300.0), None);
     }
 
@@ -1482,11 +1484,11 @@ mod tests {
         let track = &document.chart.tracks[0];
         let layout = layout_track(&document.chart, track);
         let bounds = (0, 3840, 100.0, -300.0);
-        assert_eq!(tab_hover_event(track, &layout.symbols, 1, 100.0, bounds), None);
-        assert_eq!(tab_hover_event(track, &layout.symbols, 0, 75.0, bounds), None);
-        assert_eq!(tab_hover_event(track, &layout.symbols, 0, 100.0, (960, 3840, 100.0, -300.0)), None);
-        let (source, y) = tab_hover_event(track, &layout.symbols, 0, 98.0, bounds).unwrap();
-        assert_eq!(y, 100.0);
+        assert_eq!(tab_hover_event(track, &layout.symbols, 1, -300.0, bounds), None);
+        assert_eq!(tab_hover_event(track, &layout.symbols, 0, -275.0, bounds), None);
+        assert_eq!(tab_hover_event(track, &layout.symbols, 0, -300.0, (960, 3840, 100.0, -300.0)), None);
+        let (source, y) = tab_hover_event(track, &layout.symbols, 0, -298.0, bounds).unwrap();
+        assert_eq!(y, -300.0);
         assert!(super::super::remove_editor_event(&mut document, source));
         assert_eq!(document.chart.tracks[0].notes.len(), 1);
         assert_eq!(document.chart.tracks[0].notes[0].start, 960);
@@ -1527,14 +1529,14 @@ mod tests {
         assert_eq!(document.tab_fret_string, None);
     }
 
-    /// Vertical tab coordinates progress from the top of the window to the bottom in time order.
+    /// Vertical tab coordinates progress upward in time order, starting at the bottom.
     ///
     /// AI_CODE
     #[test]
-    fn tab_time_maps_top_to_bottom() {
+    fn tab_time_maps_bottom_to_top() {
         let bottom = -300.0;
         let top = 250.0;
-        assert_eq!(tab_y(100, 100, 1000, top, bottom), Some(top));
+        assert_eq!(tab_y(100, 100, 1000, top, bottom), Some(bottom));
         assert_eq!(
             tab_y(600, 100, 1000, top, bottom),
             Some((top + bottom) / 2.0)

@@ -20,7 +20,7 @@
 - `src/screens/editor/sheet.rs`: graphical sheet staff, notation controls, and pointer-to-score interaction.
 - `src/screens/editor/inspector.rs`: keyboard field menus for event notation and performance/guidance, transactional drafts, and scalar field input.
 - `src/screens/editor/playback.rs`: editor preview transport, tempo/meter-aware metronome timing, and generated click audio assets.
-- `src/screens/editor/bulk.rs`: shared sheet/tab range selection, transactional bulk pitch/string/fret/kit mapping, and the bulk-edit draft menu.
+- `src/screens/editor/bulk.rs`: shared sheet/tab range selection, transactional bulk pitch/string/fret/kit mapping, measure-snapped repeat-barline insertion, and the bulk-edit draft menu.
 - `src/screens/editor/references.rs`: paged, timing-only other-track reference data and navigation shared by sheet/tab renderers.
 - `src/notation/mod.rs`: framework-agnostic sheet-music layout (measures, ties, beaming, rest inference, clef selection); consumed by the chart editor's future sheet view and the future live gameplay notation overlay.
 - `charts/`: built-in chart data loaded at compile time.

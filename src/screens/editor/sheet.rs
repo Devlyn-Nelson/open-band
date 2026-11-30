@@ -882,6 +882,54 @@ fn secondary_beam_segments(notes: &[(NoteValue, Vec2)]) -> Vec<(Vec2, Vec2)> {
     segments
 }
 
+/// Collapse a beam group into one stem anchor per chord so the beam attaches at the
+/// shared chord stem tip (mean head x, topmost head y) instead of zigzagging through
+/// each member notehead, and so duration flags count every chord exactly once.
+///
+/// AI_CODE
+fn beam_stem_anchors(
+    group: &[usize],
+    symbols: &[NotationSymbol],
+    chord_groups: &[ChordGroup],
+    symbol_position: impl Fn(usize) -> Option<Vec2>,
+) -> Vec<(NoteValue, Vec2)> {
+    let mut anchors = Vec::new();
+    let mut seen_chords: Vec<&str> = Vec::new();
+    for &index in group {
+        let Some(symbol) = symbols.get(index) else {
+            continue;
+        };
+        if let Some(chord) = chord_groups
+            .iter()
+            .find(|chord| chord.events.contains(&index))
+        {
+            if seen_chords.contains(&chord.id.as_str()) {
+                continue;
+            }
+            let positions = chord
+                .events
+                .iter()
+                .filter_map(|member| symbol_position(*member))
+                .collect::<Vec<_>>();
+            if positions.len() > 1 {
+                seen_chords.push(chord.id.as_str());
+                let x = positions.iter().map(|position| position.x).sum::<f32>()
+                    / positions.len() as f32;
+                let top = positions
+                    .iter()
+                    .map(|position| position.y)
+                    .fold(f32::MIN, f32::max);
+                anchors.push((symbol.value, Vec2::new(x, top)));
+                continue;
+            }
+        }
+        if let Some(position) = symbol_position(index) {
+            anchors.push((symbol.value, position));
+        }
+    }
+    anchors
+}
+
 /// Whole rests hang from the fourth line; half rests sit on the middle line. AI_CODE
 fn rest_block_bounds(value: NoteValue) -> Option<(f32, f32)> {
     match value {
@@ -1541,21 +1589,16 @@ pub(crate) fn sheet_view_system(
         }
     }
     for group in &layout.beams {
-        for pair in group.windows(2) {
-            let (Some(start), Some(end)) = (symbol_position(pair[0]), symbol_position(pair[1]))
-            else {
-                continue;
-            };
+        let stems =
+            beam_stem_anchors(group, &layout.symbols, &layout.chord_groups, &symbol_position);
+        for pair in stems.windows(2) {
             gizmos.line_2d(
-                start + Vec2::new(5.0, 25.0),
-                end + Vec2::new(5.0, 25.0),
+                pair[0].1 + Vec2::new(5.0, 25.0),
+                pair[1].1 + Vec2::new(5.0, 25.0),
                 note_color,
             );
         }
-        let notes = group.iter().filter_map(|index| {
-            symbol_position(*index).map(|position| (layout.symbols[*index].value, position))
-        }).collect::<Vec<_>>();
-        for (start, end) in secondary_beam_segments(&notes) {
+        for (start, end) in secondary_beam_segments(&stems) {
             gizmos.line_2d(start, end, note_color);
         }
     }
@@ -2294,6 +2337,48 @@ mod tests {
             (NoteValue::Sixteenth, left), (NoteValue::Sixteenth, right),
             (NoteValue::Eighth, Vec2::new(200.0, 0.0)),
         ]).len(), 1);
+    }
+
+    /// A beamed chord contributes one anchor at its stem tip (mean head x, topmost
+    /// head y) instead of one per notehead, so the beam attaches to the topmost
+    /// member's stem and the leading chord keeps its sixteenth beamlet.
+    ///
+    /// AI_CODE
+    #[test]
+    fn beamed_chords_anchor_at_the_chord_stem_tip() {
+        let chart: Chart = serde_json::from_str(r#"{
+            "version":1,"title":"Chord beams","resolution":960,
+            "tempo_map":[{"start":0,"bpm":100}],
+            "time_signature_map":[{"start":0,"numerator":4,"denominator":4}],
+            "tracks":[{"name":"Lead","kind":"strings","notes":[
+                {"id":"a","start":6720,"length":16,"chord":"one","note":62},
+                {"id":"b","start":6720,"length":16,"chord":"one","note":69},
+                {"id":"c","start":6720,"length":16,"chord":"one","notehead":"harmonic","note":74},
+                {"id":"d","start":6720,"length":16,"chord":"one","notehead":"harmonic","note":77},
+                {"id":"e","start":6960,"length":8,"dots":1,"chord":"two","note":69},
+                {"id":"f","start":6960,"length":8,"dots":1,"chord":"two","notehead":"harmonic","note":77}
+            ]}]
+        }"#).unwrap();
+        let layout = layout_track(&chart, &chart.tracks[0]);
+        assert_eq!(layout.beams, vec![vec![0, 1, 2, 3, 4, 5]]);
+        let position = |index: usize| {
+            let symbol = &layout.symbols[index];
+            let NotationSymbolKind::Pitched { pitch, .. } = &symbol.kind else {
+                return None;
+            };
+            Some(Vec2::new(symbol.start as f32, f32::from(*pitch)))
+        };
+        let anchors =
+            beam_stem_anchors(&layout.beams[0], &layout.symbols, &layout.chord_groups, position);
+        assert_eq!(anchors, vec![
+            (NoteValue::Sixteenth, Vec2::new(6720.0, 77.0)),
+            (NoteValue::Eighth, Vec2::new(6960.0, 77.0)),
+        ]);
+        let offset = Vec2::new(5.0, 20.0);
+        assert_eq!(
+            secondary_beam_segments(&anchors),
+            vec![(anchors[0].1 + offset, anchors[0].1.lerp(anchors[1].1, 0.5) + offset)]
+        );
     }
 
     /// Removal follows rendered ledger notes and accidentals, even at off-grid positions.

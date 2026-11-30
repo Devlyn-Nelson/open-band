@@ -396,6 +396,101 @@ fn move_notes(document: &mut EditorDocument, sources: &[EventSource], delta: i64
     Ok(())
 }
 
+/// Wrap the selection's whole measures in repeat barlines. `repeats` counts extra
+/// passes, so entering 1 makes the section play 2 times in total (`times = repeats + 1`).
+/// Markers live in the chart-level `structure`, so the repeat spans every track; the
+/// written score is unchanged and playback expansion remains deferred. AI_CODE
+pub(super) fn add_repeat_markers(
+    document: &mut EditorDocument,
+    sources: &[EventSource],
+    repeats: u16,
+) -> Result<(), String> {
+    let track = document.chart.tracks.get(document.track_focus).ok_or("No focused track")?;
+    let onsets = sources.iter()
+        .filter_map(|source| editor_source_event(track, *source))
+        .map(|event| event.start)
+        .collect::<Vec<_>>();
+    let (Some(first), Some(last)) = (onsets.iter().min().copied(), onsets.iter().max().copied()) else {
+        return Err("Select a note range first".into());
+    };
+    // Snap outward to barlines: repeats are bar-level constructs.
+    let measures = crate::notation::measures(&document.chart, last.saturating_add(1));
+    let measure_at = |tick: u32| measures.iter()
+        .find(|measure| tick >= measure.start_tick && tick < measure.end_tick);
+    let start_measure = measure_at(first).ok_or("Selection is outside the measure map")?;
+    let end_measure = measure_at(last).ok_or("Selection is outside the measure map")?;
+    let (start, end) = (start_measure.start_tick, end_measure.end_tick);
+    // Pair existing repeat barlines in tick order; an end sorts before a start at the
+    // same tick so back-to-back repeats sharing a barline stay legal.
+    let mut barlines = document.chart.structure.iter().filter_map(|marker| match marker {
+        ScoreMarker::RepeatStart { tick } => Some((*tick, true)),
+        ScoreMarker::RepeatEnd { tick, .. } => Some((*tick, false)),
+        _ => None,
+    }).collect::<Vec<_>>();
+    barlines.sort_unstable();
+    let mut spans = Vec::new();
+    let mut open_start: Option<u32> = None;
+    for (tick, is_start) in barlines {
+        if is_start { open_start = Some(tick); } else { spans.push((open_start.take().unwrap_or(0), tick)); }
+    }
+    if let Some(unpaired) = open_start { spans.push((unpaired, u32::MAX)); }
+    if spans.iter().any(|(existing_start, existing_end)| start < *existing_end && *existing_start < end) {
+        return Err("Selection overlaps an existing repeat".into());
+    }
+    let times = repeats.saturating_add(1);
+    document.chart.structure.push(ScoreMarker::RepeatStart { tick: start });
+    document.chart.structure.push(ScoreMarker::RepeatEnd { tick: end, times });
+    document.dirty = true;
+    document.status = format!(
+        "Repeat added: measures {}-{} play {times} times",
+        start_measure.index + 1,
+        end_measure.index + 1,
+    );
+    Ok(())
+}
+
+/// Repeats wrap the selection's whole measures, count extra passes (entering 1 plays
+/// twice), reject overlapping spans, undo as one step, and are driven from the
+/// bulk-edit menu rows by mouse click. AI_CODE
+#[test]
+fn bulk_repeat_selection_snaps_to_measures_and_undoes() {
+    let mut document = new_chart_document();
+    document.chart.tracks.push(new_track(InstrumentKind::Strings));
+    document.chart.tracks[0].notes = serde_json::from_str(r#"[
+        {"start":4000,"length":4,"note":40},
+        {"start":8000,"length":4,"note":45},
+        {"start":12000,"length":4,"note":47}
+    ]"#).unwrap();
+    document.dirty = false;
+    document.checkpoint();
+    document.selection = Some(TabSelection { track: 0, anchor: 4000, end: 8000 });
+    open(&mut document).unwrap();
+    // Rows for a strings track in mode 0: Operation, String, Apply, Repeats, Add repeat.
+    let keys = ButtonInput::default();
+    input(&mut document, &keys, None, Some(3)); // Click Repeats: 1 -> 2 extra passes.
+    input(&mut document, &keys, None, Some(4)); // Click Add repeat barlines.
+    assert!(document.bulk_edit.is_none());
+    assert_eq!(document.chart.structure, vec![
+        ScoreMarker::RepeatStart { tick: 3840 },
+        ScoreMarker::RepeatEnd { tick: 11520, times: 3 },
+    ]);
+    assert!(document.dirty);
+    let sources = selected_sources(&document);
+    assert!(add_repeat_markers(&mut document, &sources, 1).is_err());
+    // A back-to-back repeat sharing the 11520 barline is legal.
+    document.selection = Some(TabSelection { track: 0, anchor: 12000, end: 12000 });
+    let sources = selected_sources(&document);
+    assert!(add_repeat_markers(&mut document, &sources, 1).is_ok());
+    assert_eq!(document.chart.structure.len(), 4);
+    assert!(document.chart.structure.contains(&ScoreMarker::RepeatStart { tick: 11520 }));
+    assert!(document.chart.structure.contains(&ScoreMarker::RepeatEnd { tick: 15360, times: 2 }));
+    document.checkpoint();
+    document.restore_history(false);
+    document.restore_history(false);
+    assert!(document.chart.structure.is_empty());
+    assert!(!document.dirty);
+}
+
 /// Explicit musical operations distinguish pitch-preserving remaps from rewrites. AI_CODE
 #[derive(Clone)]
 pub(super) enum BulkEdit {
@@ -413,6 +508,7 @@ pub(super) struct BulkDraft {
     string: usize,
     value: i16,
     piece: usize,
+    repeats: u16,
     focus: usize,
 }
 
@@ -423,7 +519,7 @@ pub(super) fn open(document: &mut EditorDocument) -> Result<(), String> {
     document.tab_resize = None;
     document.tab_fret_string = None;
     document.selection_drag = false;
-    document.bulk_edit = Some(BulkDraft { sources, mode: 0, string: 0, value: 0, piece: 0, focus: 0 });
+    document.bulk_edit = Some(BulkDraft { sources, mode: 0, string: 0, value: 0, piece: 0, repeats: 1, focus: 0 });
     document.status.clear();
     Ok(())
 }
@@ -452,6 +548,8 @@ fn rows(document: &EditorDocument, draft: &BulkDraft) -> Vec<(String, &'static s
         }
     }
     rows.push(("Apply".into(), "apply"));
+    rows.push((format!("Repeats     {} (plays {} times)", draft.repeats, draft.repeats + 1), "repeats"));
+    rows.push(("Add repeat barlines".into(), "repeat"));
     rows
 }
 
@@ -510,6 +608,11 @@ pub(super) fn input(
             Ok(()) => return,
             Err(error) => document.status = error,
         }
+    } else if row == "repeat" && activate {
+        match add_repeat_markers(document, &draft.sources, draft.repeats) {
+            Ok(()) => return,
+            Err(error) => document.status = error,
+        }
     } else {
         let direction = if keys.just_pressed(KeyCode::ArrowLeft) { -1 } else if keys.just_pressed(KeyCode::ArrowRight) || activate { 1 } else { 0 };
         if direction != 0 {
@@ -533,6 +636,9 @@ pub(super) fn input(
                     let mode = if track.kind == InstrumentKind::Strings { draft.mode } else { draft.mode + 2 };
                     let (minimum, maximum) = match mode { 1 => (0, 24), 2 => (-127, 127), _ => (0, 127) };
                     draft.value = (draft.value + direction as i16).clamp(minimum, maximum);
+                }
+                "repeats" => {
+                    draft.repeats = (i32::from(draft.repeats) + direction).clamp(1, 99) as u16;
                 }
                 _ => {}
             }
@@ -994,14 +1100,17 @@ fn bulk_menu_mouse_hover_focuses_and_click_applies() {
     draft.mode = 2;
     draft.value = 1;
     let keys = ButtonInput::<KeyCode>::default();
-    let row_count = menu_row_count(&document);
+    let apply_row = rows(&document, document.bulk_edit.as_ref().unwrap())
+        .iter()
+        .position(|(_, key)| *key == "apply")
+        .unwrap();
     // Hovering the Apply row focuses it without committing.
-    input(&mut document, &keys, Some(row_count - 1), None);
+    input(&mut document, &keys, Some(apply_row), None);
     let draft = document.bulk_edit.as_ref().unwrap();
-    assert_eq!(draft.focus, row_count - 1);
+    assert_eq!(draft.focus, apply_row);
     assert_eq!(document.chart.tracks[0].notes[0].note(), Some(1));
     // Clicking the Apply row commits the transpose and closes the menu.
-    input(&mut document, &keys, None, Some(row_count - 1));
+    input(&mut document, &keys, None, Some(apply_row));
     assert!(document.bulk_edit.is_none());
     assert_eq!(document.chart.tracks[0].notes[0].note(), Some(2));
 }
