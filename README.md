@@ -75,8 +75,10 @@ are supported (e.g. two `Strings` slots for guitar and bass).
 Calibration lists the currently configured slots; press the number key matching a slot
 (`1`-`9`, in configured order) to select it for calibration.
 For audio slots, the meter shows raw microphone RMS separately from pitch detection, so
-an active input stream is visible even when the tuner cannot identify a note.
-
+an active input stream is visible even when the tuner cannot identify a note. The
+bottom of the calibration screen shows the current estimated pitch and nearest note,
+pitch confidence, adaptive noise floor, live signal level, and peak for diagnosing inconsistent voice detection.
+Tuner readings remain fixed-height and use `--` placeholders until a pitch is detected.
 | Key | Action |
 | --- | --- |
 | `1`-`9` | Select a configured instrument slot |

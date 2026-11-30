@@ -154,6 +154,9 @@ pub(crate) struct Calibration {
     pub(crate) peak: f32,
     pub(crate) samples: u32,
     pub(crate) last_pitch_hz: Option<f32>,
+    pub(crate) detected_pitch_hz: Option<f32>,
+    pub(crate) pitch_confidence: f32,
+    pub(crate) noise_floor: f32,
     pub(crate) input_active: bool,
 }
 
@@ -917,6 +920,9 @@ pub(crate) fn calibration_input(
                 calibration.peak = 0.0;
                 calibration.samples = 0;
                 calibration.last_pitch_hz = None;
+                calibration.detected_pitch_hz = None;
+                calibration.pitch_confidence = 0.0;
+                calibration.noise_floor = 0.0;
             }
             _ => {}
         }
@@ -927,6 +933,9 @@ pub(crate) fn calibration_input(
         calibration.peak = 0.0;
         calibration.samples = 0;
         calibration.last_pitch_hz = None;
+        calibration.detected_pitch_hz = None;
+        calibration.pitch_confidence = 0.0;
+        calibration.noise_floor = 0.0;
         calibration.input_active = false;
     }
     let is_percussion = selection
@@ -936,14 +945,15 @@ pub(crate) fn calibration_input(
     if is_percussion {
         calibration.level = (calibration.level - time.delta_secs() * 0.7).max(0.0);
         calibration.input_active = false;
-    } else if let Some((level, active)) = stream.input_levels.latest(calibration.selected) {
+    } else if let Some((level, active, pitch_hz, confidence, noise_floor)) =
+        stream.input_levels.latest(calibration.selected)
+    {
         calibration.level = level;
         calibration.peak = calibration.peak.max(level);
         calibration.input_active = active;
-        if !active {
-            calibration.samples = 0;
-            calibration.last_pitch_hz = None;
-        }
+        calibration.pitch_confidence = confidence;
+        calibration.noise_floor = noise_floor;
+        calibration.detected_pitch_hz = pitch_hz;
     } else {
         calibration.level = 0.0;
         calibration.input_active = false;
@@ -1005,39 +1015,38 @@ pub(crate) fn calibration_display(
     } else {
         "AUDIO ACTIVE - NO PITCH DETECTED"
     };
-    let (level_label, level, peak) = if is_percussion {
-        (
-            "LEVEL (%)",
-            calibration.level * 100.0,
-            calibration.peak * 100.0,
-        )
+    let peak = if is_percussion {
+        format!("{:>6.1}%", calibration.peak * 100.0)
     } else {
-        let to_dbfs = |value: f32| 20.0 * value.max(0.000001).log10();
-        (
-            "MIC RMS (dBFS)",
-            to_dbfs(calibration.level),
-            to_dbfs(calibration.peak),
+        format!(
+            "{:>6.1} dBFS",
+            20.0 * calibration.peak.max(0.000001).log10()
         )
     };
+    let detected_pitch = calibration.detected_pitch_hz.map_or_else(
+        || "--.-- Hz".to_string(),
+        |pitch| format!("{:>7.2} Hz", pitch),
+    );
+    let detected_note = calibration.detected_pitch_hz.map_or_else(
+        || "--".to_string(),
+        |pitch| midi_note_name(NoteData::Pitch(pitch).midi_note()),
+    );
+    let confidence = format!("{:>6.1}%", calibration.pitch_confidence * 100.0);
+    let noise_floor = format!("{:>6.1}", 20.0 * calibration.noise_floor.max(0.000001).log10());
+    let current_noise = format!("{:>6.1}", 20.0 * calibration.level.max(0.000001).log10());
     *text = Text::new(format!(
-        concat!(
-            "OPEN BAND  //  INPUT CALIBRATION\n\n",
-            "{}\n\n",
-            "ACTIVE: {}\n\n",
-            "{}\n\n",
-            "{}\n{}  {:>6.1}     PEAK  {:>6.1}\n\n",
-            "Play the selected instrument. Press ENTER when ready."
-        ),
-        slot_list, instrument, tuner, status, level_label, level, peak,
-    ));
-    if let Ok(mut transform) = meter.single_mut() {
-        let meter_level = if is_percussion {
-            calibration.level
-        } else {
-            ((20.0 * calibration.level.max(0.000001).log10() + 60.0) / 60.0).clamp(0.02, 1.0)
-        };
-        transform.scale.x = meter_level.max(0.02);
-    }
+        "OPEN BAND  //  INPUT CALIBRATION\n\n{}\n\n{}\n\nACTIVE: {}\n\n{}\n\nPlay the selected instrument. Press ENTER when ready.\n\nDETECTOR DIAGNOSTICS\nDetected pitch: {}\nDetected note: {}\nConfidence: {}\nNoise floor: {} dBFS\nSignal level: {} dBFS\nPeak: {}",
+        slot_list,
+        instrument,
+        status,
+        tuner,
+        detected_pitch,
+        detected_note,
+        confidence,
+        noise_floor,
+        current_noise,
+        peak,
+    ))
 }
 
 /// AI_CODE
@@ -1063,7 +1072,7 @@ pub(crate) fn tuner_reading(
         return format!("TUNER: not applicable to {}", instrument_name(kind, 0));
     }
     let Some(pitch_hz) = pitch_hz else {
-        return "STRING TUNER\nPlay an open string to begin tuning.".into();
+        return "STRING TUNER\nSTRING  --\nPITCH   -- Hz\nOFFSET  -- cents".into();
     };
     let tuning = tuning.cloned().unwrap_or_default();
     let Ok(open_frequencies) = tuning.open_frequencies() else {
@@ -1091,7 +1100,7 @@ pub(crate) fn tuner_reading(
 /// AI_CODE
 fn voice_tuner_reading(pitch_hz: Option<f32>) -> String {
     let Some(pitch_hz) = pitch_hz else {
-        return "VOICE TUNER\nSing a note to begin tuning.".into();
+        return "VOICE TUNER\nNOTE    --\nPITCH   -- Hz\nOFFSET  -- cents".into();
     };
     let midi_note = NoteData::Pitch(pitch_hz).midi_note();
     let target_hz = midi_to_frequency(midi_note);
@@ -1138,10 +1147,20 @@ fn voice_tuner_reports_nearest_note_and_singing_direction() {
 #[test]
 /// Prompts for vocal input before a pitch has been detected.
 /// AI_CODE
-fn voice_tuner_prompts_for_a_note_without_pitch() {
+fn voice_tuner_shows_placeholders_without_pitch() {
     assert_eq!(
         voice_tuner_reading(None),
-        "VOICE TUNER\nSing a note to begin tuning."
+        "VOICE TUNER\nNOTE    --\nPITCH   -- Hz\nOFFSET  -- cents"
+    );
+}
+
+#[test]
+/// Shows fixed-height placeholders before a string pitch is detected.
+/// AI_CODE
+fn string_tuner_shows_placeholders_without_pitch() {
+    assert_eq!(
+        tuner_reading(InstrumentKind::Strings, None, None),
+        "STRING TUNER\nSTRING  --\nPITCH   -- Hz\nOFFSET  -- cents"
     );
 }
 

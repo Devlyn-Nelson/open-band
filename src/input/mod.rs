@@ -98,6 +98,9 @@ pub(crate) struct InputLevels(Arc<Mutex<Vec<Option<InputLevelReading>>>>);
 /// AI_CODE
 struct InputLevelReading {
     rms: f32,
+    detected_pitch_hz: Option<f32>,
+    pitch_confidence: f32,
+    noise_floor: f32,
     updated_at: Instant,
 }
 
@@ -117,22 +120,35 @@ impl InputLevels {
     }
 
     /// AI_CODE
-    pub(crate) fn latest(&self, slot: usize) -> Option<(f32, bool)> {
+    pub(crate) fn latest(&self, slot: usize) -> Option<(f32, bool, Option<f32>, f32, f32)> {
         let levels = self.0.lock().ok()?;
         let reading = levels.get(slot)?.as_ref()?;
         Some((
             reading.rms,
             reading.updated_at.elapsed() < Duration::from_millis(500),
+            reading.detected_pitch_hz,
+            reading.pitch_confidence,
+            reading.noise_floor,
         ))
     }
 
     /// AI_CODE
-    fn update(&self, slot: usize, rms: f32) {
+    fn update(
+        &self,
+        slot: usize,
+        rms: f32,
+        detected_pitch_hz: Option<f32>,
+        pitch_confidence: f32,
+        noise_floor: f32,
+    ) {
         if let Ok(mut levels) = self.0.lock()
             && let Some(level) = levels.get_mut(slot)
         {
             *level = Some(InputLevelReading {
                 rms,
+                detected_pitch_hz,
+                pitch_confidence,
+                noise_floor,
                 updated_at: Instant::now(),
             });
         }
@@ -484,7 +500,6 @@ pub(crate) fn spawn_instrument_thread(
                     let rms = (frame.iter().map(|sample| sample * sample).sum::<f32>()
                         / frame.len().max(1) as f32)
                         .sqrt();
-                    input_levels.update(input.instrument.slot, rms);
                     if recording_active {
                         if recorder
                             .as_ref()
@@ -502,6 +517,15 @@ pub(crate) fn spawn_instrument_thread(
                             frame.into_iter(),
                             input.instrument,
                             &sender,
+                        );
+                        let (detected_pitch_hz, pitch_confidence, noise_floor, _) =
+                            input.detector.diagnostics();
+                        input_levels.update(
+                            input.instrument.slot,
+                            rms,
+                            detected_pitch_hz,
+                            pitch_confidence,
+                            noise_floor,
                         );
                     }
                 }

@@ -284,6 +284,37 @@ impl AudioDetector {
             AudioDetectorKind::Bass(detector) => detector.detect(samples),
         }
     }
+
+    /// AI_CODE
+    pub(crate) fn diagnostics(&self) -> (Option<f32>, f32, f32, f32) {
+        match &self.0 {
+            AudioDetectorKind::Mono(detector) => (
+                detector.last_estimated_pitch_hz,
+                detector.last_pitch_confidence,
+                detector.noise_floor,
+                detector.last_level,
+            ),
+            AudioDetectorKind::Bass(detector) => (
+                detector.mono.last_estimated_pitch_hz,
+                detector.mono.last_pitch_confidence,
+                detector.mono.noise_floor,
+                detector.mono.last_level,
+            ),
+            AudioDetectorKind::Poly(detector) => (
+                None,
+                0.0,
+                detector.noise_floor,
+                detector
+                    .samples
+                    .iter()
+                    .take(4096)
+                    .map(|sample| sample * sample)
+                    .sum::<f32>()
+                    .sqrt()
+                    / 4096.0_f32.sqrt(),
+            ),
+        }
+    }
 }
 
 /// AI_CODE
@@ -475,6 +506,8 @@ pub(crate) struct AudioOnsetDetector {
     pub(crate) processed_samples: usize,
     pub(crate) last_event_sample: Option<usize>,
     pub(crate) last_pitch_hz: Option<f32>,
+    pub(crate) last_estimated_pitch_hz: Option<f32>,
+    pub(crate) last_pitch_confidence: f32,
     pub(crate) pending_pitch_hz: Option<f32>,
     pub(crate) pending_pitch_count: usize,
     pub(crate) sample_rate: f32,
@@ -524,6 +557,8 @@ impl AudioOnsetDetector {
             },
         )
         .map_or((None, 0.0), |(pitch, confidence)| (Some(pitch), confidence));
+        self.last_estimated_pitch_hz = pitch_hz;
+        self.last_pitch_confidence = confidence;
         let pitch_hz = if confidence >= CONFIDENT_PITCH_THRESHOLD {
             pitch_hz
         } else {

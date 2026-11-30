@@ -61,6 +61,9 @@ pub(crate) fn run() {
             peak: 0.0,
             samples: 0,
             last_pitch_hz: None,
+            detected_pitch_hz: None,
+            pitch_confidence: 0.0,
+            noise_floor: 0.0,
             input_active: false,
         })
         .init_resource::<Score>()
