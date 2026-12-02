@@ -139,8 +139,7 @@ Once a chart is open, its track list is shown:
 | `U` / `O` | Jump to the previous/next event on the focused track, including off-grid events |
 | `J` | Cycle among events at the current tick |
 | `E` / `I` | Edit the selected event or insert a new event as score JSON |
-| `Ctrl+E` | Edit the selected event's notation without changing sounding pitch, onset, or performance |
-| `Ctrl+P` | Edit the selected event's performance hints and instrument mapping separately |
+| `Ctrl+E` / `Ctrl+P` | Open the selected event's combined note-details menu, with separate Notation and Performance sections |
 | `Ctrl+L` | Edit the focused track's ties, slurs, chord groups, and phrase spans |
 | `Ctrl+M` | Edit score navigation markers, tempo text, and expressive spans |
 | `Ctrl+Z` | Undo the last committed score edit |
@@ -418,18 +417,25 @@ navigation across the document. These shortcuts work in either view and in metad
 | --- | --- |
 | `Up` / `Down` | Select a field; the menu pages automatically |
 | `Left` / `Right` | Cycle choices, toggle flags, or adjust numbers |
-| `Enter` | Cycle a choice or open a plain text/number field |
+| `Enter` | Apply all note-detail changes and close |
+| `F2` | Activate a field; open text/number entry or cycle a choice |
 | `Delete` | Clear an optional field or reset a required field |
-| `Home` / `End` | Jump to the first field / Apply changes |
+| `Home` / `End` | Jump to the first / last field |
 | `Page Up` / `Page Down` | Move one page without switching tracks |
-| `Esc` | Cancel a value entry, or discard the menu draft and close |
+| `Esc` | Discard the menu draft and close |
 
-Choose **Apply changes** and press `Enter` to commit the draft. Invalid edits stay
-open with an error and leave the document unchanged. Press `S` after closing the
-menu to save. Existing chart warnings do not block an unrelated edit.
+Press `Enter` in the menu to commit the draft, or `Esc` to discard it.
+While editing a text or number field, `Enter` or `Tab` accepts the value into the draft;
+`Esc` cancels that field edit. Both return to the menu. Click a field to activate it.
+Invalid edits stay open with an error and leave the document unchanged. Press `S` after
+closing the menu to save. Existing chart warnings do not block an unrelated edit.
 
-Notation (`Ctrl+E`) offers note length, dynamic, dots, voice/staff, tie, written
-spelling, custom tuplet counts, stem direction, individual articulation toggles,
+The Notation section offers a **Note** choice for pitched events, showing its name and MIDI
+number. Choices follow the track tuning, capo and frets 0-24, or the configured vocal range
+(all MIDI notes when no vocal range is set). Changing pitch clears its written spelling and
+keeps the preferred string when playable, otherwise choosing the nearest playable string.
+Tied notes must be changed together using bulk edit. The section also offers note length,
+dynamic, dots, voice/staff, tie, written spelling, custom tuplet counts, stem direction, individual articulation toggles,
 grace kind/slash/principal/order, and chord ID. Spelling choices are generated from
 the existing MIDI pitch: choose D-flat 4 instead of C-sharp 4 without changing the sound.
 Grace principals are selected from existing event IDs, not typed as JSON.
@@ -437,8 +443,8 @@ Deleting either tuplet field clears the tuplet; deleting a grace field clears th
 grace setting. Use `Ctrl+L` to assign all chord members in one transaction.
 
 To add `mf` to an existing low bass note: select it with `U` / `O`, open `Ctrl+E`,
-select **Dynamic**, use `Left` / `Right` until it reads `mf`, then press `End` and
-`Enter` to apply. No staff click or JSON editing is needed.
+select **Dynamic**, use `Left` / `Right` until it reads `mf`, then press `Enter`
+to apply. No staff click or JSON editing is needed.
 
 Relationships (`Ctrl+L`) replace the displayed arrays. Ties and slurs use stable
 event IDs, which are shown in the event preview and full event editor. Ties require
@@ -462,7 +468,7 @@ editing path. Removing chord or relation entries clears those relationships only
 
 Saved `performance` objects omit unset (`null`) hints and disabled (`false`) flags;
 missing hint fields load as unset or false, preserving compatibility with older charts.
-Performance (`Ctrl+P`) offers attack, transition, palm mute, harmonic, vibrato,
+The Performance section offers attack, transition, palm mute, harmonic, vibrato,
 bend amount/release/curve points, and trill target fields. String tracks also show
 preferred string and fret choices consistent with tuning, capo, and written pitch.
 Strings are displayed one-based; the saved hints remain zero-based. Changing either

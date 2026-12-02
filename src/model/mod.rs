@@ -1559,7 +1559,7 @@ impl Chart {
                     .performance
                     .as_ref()
                     .and_then(|hints| hints.preferred_string);
-                let Some((string, fret)) = best_string_fret(*note, &open_midi, preferred_string)
+                let Some((string, fret)) = best_string_fret(*note, &open_midi, track.capo.unwrap_or(0), preferred_string)
                 else {
                     eprintln!(
                         "Skipping unplayable note {}: no string/fret in tuning",
@@ -2004,6 +2004,7 @@ impl Chart {
                                     && best_string_fret(
                                         *pitch,
                                         &open_midi,
+                                        track.capo.unwrap_or(0),
                                         note.performance
                                             .as_ref()
                                             .and_then(|hints| hints.preferred_string),
@@ -2059,14 +2060,15 @@ impl Chart {
 fn best_string_fret(
     midi_note: u8,
     open_midi: &[u8],
+    capo: u8,
     preferred_string: Option<usize>,
 ) -> Option<(usize, u8)> {
     let candidates = open_midi
         .iter()
         .enumerate()
         .filter_map(|(string, open)| {
-            let fret = midi_note.checked_sub(*open)?;
-            (fret <= 24).then_some((string, fret))
+            let fret = i16::from(midi_note) - i16::from(*open) - i16::from(capo);
+            (0..=24).contains(&fret).then_some((string, fret as u8))
         })
         .collect::<Vec<_>>();
     preferred_string
@@ -2089,11 +2091,11 @@ pub(crate) fn midi_note_name(midi_note: u8) -> String {
     const NAMES: [&str; 12] = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ];
-    format!("{}{}", NAMES[(midi_note % 12) as usize], midi_note / 12 - 1)
+    format!("{}{}", NAMES[(midi_note % 12) as usize], i16::from(midi_note) / 12 - 1)
 }
 
 /// AI_CODE
-fn parse_note_name(note: &str) -> Result<u8, String> {
+pub(crate) fn parse_note_name(note: &str) -> Result<u8, String> {
     let mut characters = note.trim().chars();
     let letter = characters
         .next()

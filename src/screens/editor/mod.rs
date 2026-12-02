@@ -448,6 +448,7 @@ pub(crate) enum EditorTextTarget {
     NewScoreEvent,
     ScoreNotation(EventSource),
     ScorePerformance(EventSource),
+    ScoreDetails(EventSource),
     ScoreRelationships,
     ScoreNavigation,
     InspectorValue,
@@ -633,10 +634,42 @@ fn begin_score_section_edit(
 ) -> Result<(), String> {
     let track = document.chart.tracks.get(document.track_focus).ok_or("No focused track")?;
     let value = match target {
-        EditorTextTarget::ScoreNotation(source) | EditorTextTarget::ScorePerformance(source) => {
+        EditorTextTarget::ScoreNotation(source)
+        | EditorTextTarget::ScorePerformance(source)
+        | EditorTextTarget::ScoreDetails(source) => {
             let event = editor_source_event(track, source).ok_or("No selected event")?;
             let mut value = serde_json::to_value(event).map_err(|error| error.to_string())?;
-            if matches!(target, EditorTextTarget::ScoreNotation(_)) {
+            if matches!(target, EditorTextTarget::ScoreDetails(_)) {
+                let fields = value.as_object_mut().ok_or("Expected event object")?;
+                fields.retain(|key, _| EDITOR_NOTATION_FIELDS.contains(&key.as_str()) || key == "performance" || key == "note");
+                for (key, field) in serde_json::json!({
+                    "voice":event.voice,"staff":event.staff,"dots":event.dots,"tied":event.tied,
+                    "tuplet":event.tuplet,"chord":event.chord,"dynamic":event.dynamic,
+                    "articulations":event.articulations,"stem":event.stem,"grace":event.grace,
+                    "spelling":null
+                }).as_object().ok_or("Expected notation object")? {
+                    fields.entry(key.clone()).or_insert(field.clone());
+                }
+                let mut hints = value.get("performance").filter(|value| !value.is_null()).cloned()
+                    .unwrap_or_else(|| serde_json::json!({"preferred_string":null,"attack":null,"transition":null,
+                        "roll":null,"droll":null,"palm_mute":false}));
+                if let NoteContent::Percussive { piece } = &event.content {
+                    hints["piece"] = serde_json::json!(piece);
+                }
+                if let NoteContent::Pitched { note, .. } = &event.content
+                    && let Some(string) = event.performance.as_ref().and_then(|hints| hints.preferred_string)
+                    && let Some(open) = track.tuning.as_ref().and_then(|tuning| tuning.open_midi().ok())
+                        .and_then(|notes| notes.get(string).copied())
+                {
+                    hints["preferred_fret"] = serde_json::json!(i16::from(*note) - i16::from(open) - i16::from(track.capo.unwrap_or(0)));
+                }
+                let fields = value.as_object_mut().ok_or("Expected event object")?;
+                fields.remove("performance");
+                for (key, field) in hints.as_object().ok_or("Performance must be an object")? {
+                    fields.entry(key.clone()).or_insert(field.clone());
+                }
+                value
+            } else if matches!(target, EditorTextTarget::ScoreNotation(_)) {
                 let fields = value.as_object_mut().ok_or("Expected event object")?;
                 fields.retain(|key, _| EDITOR_NOTATION_FIELDS.contains(&key.as_str()));
                 for (key, field) in serde_json::json!({
@@ -707,14 +740,66 @@ fn replace_score_section(
     let mut chart = document.chart.clone();
     let track = chart.tracks.get_mut(document.track_focus).ok_or("No focused track")?;
     match target {
-        EditorTextTarget::ScoreNotation(source) | EditorTextTarget::ScorePerformance(source) => {
+        EditorTextTarget::ScoreNotation(source)
+        | EditorTextTarget::ScorePerformance(source)
+        | EditorTextTarget::ScoreDetails(source) => {
+            let input: serde_json::Value = serde_json::from_str(buffer).map_err(|error| error.to_string())?;
+            let old_pitch = editor_source_event(track, source).and_then(ChartEvent::note);
+            let new_pitch = if matches!(target, EditorTextTarget::ScoreDetails(_)) && old_pitch.is_some() {
+                let pitch = input.get("note").and_then(serde_json::Value::as_u64)
+                    .and_then(|note| u8::try_from(note).ok()).filter(|note| *note <= 127)
+                    .ok_or("Choose a valid MIDI note")?;
+                if Some(pitch) != old_pitch && !inspector::playable_pitches(track)?.contains(&pitch) {
+                    return Err("The selected note cannot be performed on this track".into());
+                }
+                Some(pitch)
+            } else {
+                None
+            };
+            if new_pitch.is_some() && new_pitch != old_pitch {
+                let layout = layout_track(&document.chart, &document.chart.tracks[document.track_focus]);
+                if layout.ties.iter().any(|chain| chain.iter().any(|index| layout.symbols[*index].source == source)) {
+                    return Err("Change tied notes together using bulk edit".into());
+                }
+            }
             let tuning = track.tuning.clone();
             let capo = track.capo.unwrap_or(0);
             let kind = track.kind;
             let event = editor_source_event_mut(track, source).ok_or("Event no longer exists")?;
-            let mut input: serde_json::Value = serde_json::from_str(buffer).map_err(|error| error.to_string())?;
+            let mut input = input;
             let mut value = serde_json::to_value(&*event).map_err(|error| error.to_string())?;
-            if matches!(target, EditorTextTarget::ScoreNotation(_)) {
+            if matches!(target, EditorTextTarget::ScoreDetails(_)) {
+                let fields = input.as_object_mut().ok_or("Notation and performance must be a JSON object")?;
+                let mut performance = fields.clone();
+                performance.retain(|key, _| !EDITOR_NOTATION_FIELDS.contains(&key.as_str()) && key != "note");
+                if let Some(pitch) = new_pitch {
+                    value["note"] = serde_json::json!(pitch);
+                }
+                for key in fields.keys().filter(|key| EDITOR_NOTATION_FIELDS.contains(&key.as_str())).cloned().collect::<Vec<_>>() {
+                    if let Some(field) = fields.get(&key) {
+                        value[&key] = field.clone();
+                    }
+                }
+                if let Some(piece) = performance.remove("piece") {
+                    if kind != InstrumentKind::Percussion {
+                        return Err("Piece mapping is only available on percussion events".into());
+                    }
+                    value["piece"] = piece;
+                }
+                if let Some(fret) = performance.remove("preferred_fret") {
+                    let fret = fret.as_u64().filter(|fret| *fret <= 24).ok_or("Preferred fret must be 0-24")?;
+                    let string = performance.get("preferred_string").and_then(|string| string.as_u64())
+                        .and_then(|string| usize::try_from(string).ok()).ok_or("Choose a preferred string with the fret")?;
+                    let notes = tuning.as_ref().ok_or("Fret guidance requires a tuning")?.open_midi()?;
+                    let open = notes.get(string).ok_or("Preferred string is outside the tuning")?;
+                    if new_pitch.map(u64::from) != Some(u64::from(*open) + u64::from(capo) + fret) {
+                        return Err("Preferred string/fret must match the written pitch".into());
+                    }
+                }
+                serde_json::from_value::<PerformanceHints>(serde_json::Value::Object(performance.clone()))
+                    .map_err(|error| error.to_string())?;
+                value["performance"] = serde_json::Value::Object(performance);
+            } else if matches!(target, EditorTextTarget::ScoreNotation(_)) {
                 let fields = input.as_object().ok_or("Notation must be a JSON object")?;
                 for (key, field) in fields {
                     if !EDITOR_NOTATION_FIELDS.contains(&key.as_str()) {
@@ -958,8 +1043,8 @@ fn score_section_keyboard_controls_open_and_commit() {
         let target = document.inspector.as_ref().map(|menu| menu.target)
             .unwrap_or_else(|| document.text_entry.as_ref().unwrap().target);
         assert!(matches!((key, target),
-            (KeyCode::KeyE, EditorTextTarget::ScoreNotation(_))
-            | (KeyCode::KeyP, EditorTextTarget::ScorePerformance(_))
+            (KeyCode::KeyE, EditorTextTarget::ScoreDetails(_))
+            | (KeyCode::KeyP, EditorTextTarget::ScoreDetails(_))
             | (KeyCode::KeyL, EditorTextTarget::ScoreRelationships)
             | (KeyCode::KeyM, EditorTextTarget::ScoreNavigation)));
         assert!(!document.metadata_mode);
@@ -2000,6 +2085,7 @@ fn commit_text_entry(document: &mut EditorDocument, target: EditorTextTarget, va
         | EditorTextTarget::NewScoreEvent
         | EditorTextTarget::ScoreNotation(_)
         | EditorTextTarget::ScorePerformance(_)
+        | EditorTextTarget::ScoreDetails(_)
         | EditorTextTarget::ScoreRelationships
         | EditorTextTarget::ScoreNavigation
         | EditorTextTarget::InspectorValue => return,
@@ -3544,7 +3630,9 @@ pub(crate) fn editor_tracks_input(
             entry.buffer.pop();
         }
         document.event_text_cursor = cursor;
-        if keyboard.just_pressed(KeyCode::Enter) {
+        let accept_inspector_value = keyboard.just_pressed(KeyCode::Tab)
+            && matches!(document.text_entry.as_ref().map(|entry| entry.target), Some(EditorTextTarget::InspectorValue));
+        if keyboard.just_pressed(KeyCode::Enter) || accept_inspector_value {
             if let Some(entry) = document.text_entry.take() {
                 let result = match entry.target {
                     EditorTextTarget::InspectorValue => Some(inspector::commit_value(&mut document, &entry.buffer)),
@@ -3553,6 +3641,7 @@ pub(crate) fn editor_tracks_input(
                     }
                     EditorTextTarget::ScoreNotation(_)
                     | EditorTextTarget::ScorePerformance(_)
+                    | EditorTextTarget::ScoreDetails(_)
                     | EditorTextTarget::ScoreRelationships
                     | EditorTextTarget::ScoreNavigation => {
                         Some(replace_score_section(&mut document, entry.target, &entry.buffer))
@@ -3582,13 +3671,16 @@ pub(crate) fn editor_tracks_input(
                         document.text_entry = Some(entry);
                     }
                     Some(Ok(())) => {
-                        document.status = "Score updated".into();
+                        document.status = if matches!(entry.target, EditorTextTarget::InspectorValue) { "Value updated in draft" } else { "Score updated" }.into();
                         document.event_text_cursor = None;
                     }
                     None => commit_text_entry(&mut document, entry.target, entry.buffer),
                 }
             }
         } else if keyboard.just_pressed(KeyCode::Escape) {
+            if matches!(document.text_entry.as_ref().map(|entry| entry.target), Some(EditorTextTarget::InspectorValue)) {
+                document.status.clear();
+            }
             document.text_entry = None;
             document.event_text_cursor = None;
         }
@@ -3596,6 +3688,7 @@ pub(crate) fn editor_tracks_input(
     }
     keyboard_events.clear();
     if keyboard.just_pressed(KeyCode::Escape)
+        && document.inspector.is_none()
         && let Some(tools) = tools.as_deref_mut()
         && tools.slide
     {
@@ -3651,15 +3744,15 @@ pub(crate) fn editor_tracks_input(
             Some(EditorTextTarget::ScoreNavigation)
         } else if keyboard.just_pressed(KeyCode::KeyL) {
             Some(EditorTextTarget::ScoreRelationships)
-        } else if keyboard.just_pressed(KeyCode::KeyE) {
-            focused_event_source(&document).map(EditorTextTarget::ScoreNotation)
-        } else if keyboard.just_pressed(KeyCode::KeyP) {
-            focused_event_source(&document).map(EditorTextTarget::ScorePerformance)
+        } else if keyboard.just_pressed(KeyCode::KeyE) || keyboard.just_pressed(KeyCode::KeyP) {
+            focused_event_source(&document).map(EditorTextTarget::ScoreDetails)
         } else {
             None
         };
         if let Some(target) = target {
-            let result = if matches!(target, EditorTextTarget::ScoreNotation(_) | EditorTextTarget::ScorePerformance(_)) {
+            let result = if matches!(target, EditorTextTarget::ScoreNotation(_)
+                | EditorTextTarget::ScorePerformance(_)
+                | EditorTextTarget::ScoreDetails(_)) {
                 inspector::open(&mut document, target)
             } else {
                 begin_score_section_edit(&mut document, target)
@@ -4136,6 +4229,7 @@ pub(crate) fn editor_tracks_display(
         let section = match entry.target {
             EditorTextTarget::ScoreNotation(_) => "NOTATION",
             EditorTextTarget::ScorePerformance(_) => "PERFORMANCE",
+            EditorTextTarget::ScoreDetails(_) => "NOTE DETAILS",
             EditorTextTarget::ScoreRelationships => "RELATIONSHIPS",
             EditorTextTarget::ScoreNavigation => "NAVIGATION",
             EditorTextTarget::ScoreEvent(_) | EditorTextTarget::NewScoreEvent => "EVENT",
@@ -4144,6 +4238,7 @@ pub(crate) fn editor_tracks_display(
         let selected = match entry.target {
             EditorTextTarget::ScoreNotation(source)
             | EditorTextTarget::ScorePerformance(source)
+            | EditorTextTarget::ScoreDetails(source)
             | EditorTextTarget::ScoreEvent(source) => document.chart.tracks.get(document.track_focus)
                 .and_then(|track| editor_source_event(track, source))
                 .and_then(|event| event.id.as_deref()).unwrap_or("No event ID"),

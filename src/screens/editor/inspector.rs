@@ -20,7 +20,7 @@ enum FieldKind {
     Articulation(&'static str),
     AddPoint,
     ClearHints,
-    Apply,
+    Section,
 }
 
 /// A labeled field backed by a path in the draft event section. AI_CODE
@@ -37,6 +37,11 @@ fn field(label: &str, path: &str, kind: FieldKind) -> Field {
         path: path.into(),
         kind,
     }
+}
+
+/// Insert a non-editable section label into the combined event menu. AI_CODE
+fn section(label: &str) -> Field {
+    field(label, "", FieldKind::Section)
 }
 
 /// Enumerated fields include an unset option unless the value is required. AI_CODE
@@ -62,11 +67,59 @@ fn number(label: &str, path: &str, minimum: f64, maximum: f64, step: f64) -> Fie
     )
 }
 
+/// Return pitches supported by the track's tuning or configured vocal range. AI_CODE
+pub(super) fn playable_pitches(track: &ChartTrack) -> Result<Vec<u8>, String> {
+    match track.kind {
+        InstrumentKind::Strings => {
+            let notes = track.tuning.as_ref().ok_or("Pitch editing requires a tuning")?.open_midi()?;
+            Ok((0..=127).filter(|pitch| {
+                notes.iter().any(|open| (0..=24).contains(
+                    &(i16::from(*pitch) - i16::from(*open) - i16::from(track.capo.unwrap_or(0)))
+                ))
+            }).collect())
+        }
+        InstrumentKind::Voice => {
+            if let Some(range) = &track.vocal_range {
+                let low = parse_note_name(&range.low)?;
+                let high = parse_note_name(&range.high)?;
+                if low > high || high > 127 {
+                    return Err("Invalid vocal range for pitch editing".into());
+                }
+                Ok((low..=high).collect())
+            } else {
+                Ok((0..=127).collect())
+            }
+        }
+        InstrumentKind::Percussion => Err("Percussion notes use kit pieces".into()),
+    }
+}
+
+/// Read the edited pitch, falling back to the event for legacy single-section menus. AI_CODE
+fn draft_pitch(menu: &EventInspector, event: &ChartEvent) -> Option<u8> {
+    menu.draft.get("note").and_then(Value::as_u64)
+        .and_then(|pitch| u8::try_from(pitch).ok())
+        .or_else(|| event.note())
+}
+
 /// Open a menu from the existing section serializer without exposing its JSON buffer. AI_CODE
 pub(super) fn open(document: &mut EditorDocument, target: EditorTextTarget) -> Result<(), String> {
     begin_score_section_edit(document, target)?;
     let entry = document.text_entry.take().ok_or("No event section")?;
     let draft = serde_json::from_str(&entry.buffer).map_err(|error| error.to_string())?;
+    let pitch_status = if let EditorTextTarget::ScoreDetails(source) = target {
+        let track = document.chart.tracks.get(document.track_focus).ok_or("No focused track")?;
+        if editor_source_event(track, source).and_then(ChartEvent::note).is_some() {
+            match playable_pitches(track) {
+                Ok(pitches) if pitches.is_empty() => "No playable pitches for this track".into(),
+                Err(error) => error,
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     document.event_text_cursor = None;
     document.tab_fret_string = None;
     document.tab_resize = None;
@@ -75,14 +128,16 @@ pub(super) fn open(document: &mut EditorDocument, target: EditorTextTarget) -> R
         draft,
         focus: 0,
     });
-    document.status = "".into();
+    document.status = pitch_status;
     Ok(())
 }
 
 /// Build musical choices from the actual note, tuning, and kit, preserving sounding pitch. AI_CODE
 fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
     let source = match menu.target {
-        EditorTextTarget::ScoreNotation(source) | EditorTextTarget::ScorePerformance(source) => {
+        EditorTextTarget::ScoreNotation(source)
+        | EditorTextTarget::ScorePerformance(source)
+        | EditorTextTarget::ScoreDetails(source) => {
             source
         }
         _ => return Vec::new(),
@@ -94,7 +149,17 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
         return Vec::new();
     };
     let mut rows = Vec::new();
-    if matches!(menu.target, EditorTextTarget::ScoreNotation(_)) {
+    let combined = matches!(menu.target, EditorTextTarget::ScoreDetails(_));
+    if combined {
+        rows.push(section("NOTATION"));
+    }
+    if matches!(menu.target, EditorTextTarget::ScoreNotation(_)) || combined {
+        if combined && event.note().is_some() {
+            let pitches = playable_pitches(track).unwrap_or_default();
+            rows.push(field("Note", "/note", FieldKind::Choices(
+                pitches.into_iter().map(|pitch| json!(pitch)).collect()
+            )));
+        }
         rows.push(field(
             "Length",
             "/length",
@@ -114,7 +179,7 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
             "/tied",
             FieldKind::Choices(vec![json!(false), json!(true)]),
         ));
-        if let Some(pitch) = event.note() {
+        if let Some(pitch) = draft_pitch(menu, event) {
             let mut spellings = vec![Value::Null];
             for octave in -1..=9 {
                 for (step, natural) in [
@@ -177,12 +242,16 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
         ));
         rows.push(number("Grace order", "/grace/order", 0.0, 65535.0, 1.0));
         rows.push(field("Chord ID", "/chord", FieldKind::Text));
-    } else {
+    }
+    if matches!(menu.target, EditorTextTarget::ScorePerformance(_)) || combined {
+        if combined {
+            rows.push(section("PERFORMANCE"));
+        }
         if track.kind == InstrumentKind::Strings {
             let mut strings = vec![Value::Null];
             let mut frets = std::collections::BTreeSet::new();
             if let (Some(pitch), Some(notes)) = (
-                event.note(),
+                draft_pitch(menu, event),
                 track
                     .tuning
                     .as_ref()
@@ -330,7 +399,6 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
         }
         rows.push(field("Clear all hints", "", FieldKind::ClearHints));
     }
-    rows.push(field("Apply changes", "", FieldKind::Apply));
     rows
 }
 
@@ -360,10 +428,16 @@ fn set_value(draft: &mut Value, path: &str, value: Value) {
 /// Adjust a draft field; compound guidance remains separate from written pitch. AI_CODE
 fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, delta: i32) {
     if matches!(row.kind, FieldKind::ClearHints) {
-        let piece = menu.draft.get("piece").cloned();
-        menu.draft = json!({});
-        if let Some(piece) = piece {
-            menu.draft["piece"] = piece;
+        if matches!(menu.target, EditorTextTarget::ScoreDetails(_)) {
+            if let Some(fields) = menu.draft.as_object_mut() {
+                fields.retain(|key, _| EDITOR_NOTATION_FIELDS.contains(&key.as_str()) || key == "note" || key == "piece");
+            }
+        } else {
+            let piece = menu.draft.get("piece").cloned();
+            menu.draft = json!({});
+            if let Some(piece) = piece {
+                menu.draft["piece"] = piece;
+            }
         }
         return;
     }
@@ -374,11 +448,19 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
         .unwrap_or(Value::Null);
     let value = match &row.kind {
         FieldKind::Choices(values) if !values.is_empty() => {
-            let index = values
-                .iter()
-                .position(|value| *value == current)
-                .unwrap_or(0);
-            values[(index as i32 + delta).rem_euclid(values.len() as i32) as usize].clone()
+            if row.path == "/note" && !values.contains(&current) {
+                let pitch = current.as_u64().unwrap_or(0);
+                if delta > 0 {
+                    values.iter().find(|value| value.as_u64().is_some_and(|candidate| candidate > pitch))
+                        .unwrap_or(&values[0]).clone()
+                } else {
+                    values.iter().rev().find(|value| value.as_u64().is_some_and(|candidate| candidate < pitch))
+                        .unwrap_or(&values[values.len() - 1]).clone()
+                }
+            } else {
+                let index = values.iter().position(|value| *value == current).unwrap_or(0);
+                values[(index as i32 + delta).rem_euclid(values.len() as i32) as usize].clone()
+            }
         }
         FieldKind::Number {
             minimum,
@@ -421,6 +503,34 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
         menu.draft["motion"] = Value::Null;
         return;
     }
+    if row.path == "/note" && value != current {
+        let previous_string = menu.draft.get("preferred_string").and_then(Value::as_u64)
+            .and_then(|string| usize::try_from(string).ok());
+        let previous_fret = menu.draft.get("preferred_fret").and_then(Value::as_i64);
+        menu.draft["spelling"] = Value::Null;
+        if let Some(string) = previous_string
+            && let Some(track) = document.chart.tracks.get(document.track_focus)
+            && let Some(notes) = track.tuning.as_ref().and_then(|tuning| tuning.open_midi().ok())
+            && let Some(pitch) = value.as_i64()
+        {
+            let candidates = notes.iter().enumerate().filter_map(|(index, open)| {
+                let fret = pitch - i64::from(*open) - i64::from(track.capo.unwrap_or(0));
+                (0..=24).contains(&fret).then_some((index, fret))
+            });
+            let selected = candidates.min_by_key(|(index, fret)| (
+                index.abs_diff(string),
+                previous_fret.map_or(0, |old| fret.abs_diff(old)),
+                *index,
+            ));
+            if let Some((index, fret)) = selected {
+                menu.draft["preferred_string"] = json!(index);
+                menu.draft["preferred_fret"] = json!(fret);
+            } else {
+                menu.draft["preferred_string"] = Value::Null;
+                menu.draft.as_object_mut().map(|fields| fields.remove("preferred_fret"));
+            }
+        }
+    }
     set_value(&mut menu.draft, &row.path, value);
     if row.path == "/roll" {
         menu.draft["droll"] = Value::Null;
@@ -434,9 +544,10 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
             menu.draft
                 .as_object_mut()
                 .map(|fields| fields.remove("preferred_fret"));
-        } else if let EditorTextTarget::ScorePerformance(source) = menu.target
+        } else if let EditorTextTarget::ScorePerformance(source)
+        | EditorTextTarget::ScoreDetails(source) = menu.target
             && let Some(track) = document.chart.tracks.get(document.track_focus)
-            && let Some(pitch) = editor_source_event(track, source).and_then(ChartEvent::note)
+            && let Some(pitch) = editor_source_event(track, source).and_then(|event| draft_pitch(menu, event))
             && let Some(notes) = track
                 .tuning
                 .as_ref()
@@ -454,7 +565,8 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
             .as_object_mut()
             .map(|fields| fields.remove("preferred_fret"));
         let source = match menu.target {
-            EditorTextTarget::ScorePerformance(source) => source,
+            EditorTextTarget::ScorePerformance(source)
+            | EditorTextTarget::ScoreDetails(source) => source,
             _ => return,
         };
         if let Some(track) = document.chart.tracks.get(document.track_focus)
@@ -465,7 +577,7 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
                 .as_ref()
                 .and_then(|tuning| tuning.open_midi().ok())
                 .and_then(|notes| notes.get(string as usize).copied())
-            && let Some(pitch) = event.note()
+            && let Some(pitch) = draft_pitch(menu, event)
         {
             menu.draft["preferred_fret"] =
                 json!(i16::from(pitch) - i16::from(open) - i16::from(track.capo.unwrap_or(0)));
@@ -475,7 +587,7 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
 
 /// Clear optional settings without deleting the event or unrelated draft fields. AI_CODE
 fn clear(menu: &mut EventInspector, row: &Field) {
-    if matches!(row.kind, FieldKind::Apply | FieldKind::ClearHints) {
+    if matches!(row.kind, FieldKind::ClearHints | FieldKind::Section) {
         return;
     }
     if let FieldKind::Articulation(mark) = row.kind {
@@ -505,7 +617,7 @@ fn clear(menu: &mut EventInspector, row: &Field) {
             "/voice" | "/staff" => json!(1),
             "/dots" => json!(0),
             "/tied" | "/palm_mute" => json!(false),
-            "/piece" => return,
+            "/piece" | "/note" => return,
             _ => Value::Null,
         };
         set_value(&mut menu.draft, &row.path, value);
@@ -520,18 +632,28 @@ fn clear(menu: &mut EventInspector, row: &Field) {
 
 /// Handle the field menu before global navigation or instrument tools can consume its keys.
 /// `entered`/`clicked` carry the mouse option that the cursor moved onto or clicked this
-/// frame; hovering focuses a row and clicking acts like Enter on it. AI_CODE
+/// frame; hovering focuses a row and clicking activates it. AI_CODE
 pub(super) fn input(
     document: &mut EditorDocument,
     keyboard: &ButtonInput<KeyCode>,
     entered: Option<usize>,
     clicked: Option<usize>,
 ) {
+    if keyboard.just_pressed(KeyCode::Escape) {
+        document.inspector = None;
+        return;
+    }
+    if keyboard.just_pressed(KeyCode::Enter) {
+        if let Err(error) = apply(document) {
+            document.status = error;
+        }
+        return;
+    }
     let Some(mut menu) = document.inspector.take() else {
         return;
     };
     let rows = fields(document, &menu);
-    if rows.is_empty() || keyboard.just_pressed(KeyCode::Escape) {
+    if rows.is_empty() {
         return;
     }
     menu.focus = menu.focus.min(rows.len() - 1);
@@ -556,7 +678,7 @@ pub(super) fn input(
     if let Some(option) = entered.or(clicked).filter(|option| *option < rows.len()) {
         menu.focus = option;
     }
-    let activate = keyboard.just_pressed(KeyCode::Enter)
+    let activate = keyboard.just_pressed(KeyCode::F2)
         || clicked.is_some_and(|option| option < rows.len());
     let row = &rows[menu.focus];
     if keyboard.just_pressed(KeyCode::Delete) {
@@ -570,15 +692,6 @@ pub(super) fn input(
     }
     if activate {
         match row.kind {
-            FieldKind::Apply => {
-                match replace_score_section(document, menu.target, &menu.draft.to_string()) {
-                    Ok(()) => {
-                        document.status = "Note updated".into();
-                        return;
-                    }
-                    Err(error) => document.status = error,
-                }
-            }
             FieldKind::Text | FieldKind::Number { .. } => {
                 let value = menu.draft.pointer(&row.path).unwrap_or(&Value::Null);
                 let buffer = value.as_str().map(str::to_owned).unwrap_or_else(|| {
@@ -598,6 +711,17 @@ pub(super) fn input(
         }
     }
     document.inspector = Some(menu);
+}
+
+/// Commit the complete note draft, retaining it if validation fails. AI_CODE
+pub(super) fn apply(document: &mut EditorDocument) -> Result<(), String> {
+    let menu = document.inspector.as_ref().ok_or("No note menu")?;
+    let target = menu.target;
+    let draft = menu.draft.to_string();
+    replace_score_section(document, target, &draft)?;
+    document.inspector = None;
+    document.status = "Note updated".into();
+    Ok(())
 }
 
 /// Commit a scalar text entry back into the draft; failures keep the field open for correction. AI_CODE
@@ -658,12 +782,19 @@ fn display_value(menu: &EventInspector, row: &Field) -> String {
     }
     if matches!(
         row.kind,
-        FieldKind::Apply | FieldKind::AddPoint | FieldKind::ClearHints
+        FieldKind::AddPoint
+            | FieldKind::ClearHints
+            | FieldKind::Section
     ) {
         return String::new();
     }
     if value.is_null() {
         return "None".into();
+    }
+    if row.path == "/note" {
+        if let Some(pitch) = value.as_u64().and_then(|pitch| u8::try_from(pitch).ok()) {
+            return format!("{} (MIDI {pitch})", midi_note_name(pitch));
+        }
     }
     if row.path == "/length" {
         return match value.as_u64() {
@@ -722,13 +853,17 @@ pub(super) fn display(document: &EditorDocument) -> Text {
     };
     let rows = fields(document, menu);
     let page_start = menu.focus / 10 * 10;
-    let section = if matches!(menu.target, EditorTextTarget::ScoreNotation(_)) {
+    let section = if matches!(menu.target, EditorTextTarget::ScoreDetails(_)) {
+        "NOTE DETAILS"
+    } else if matches!(menu.target, EditorTextTarget::ScoreNotation(_)) {
         "NOTE NOTATION"
     } else {
         "PERFORMANCE AND GUIDANCE"
     };
     let source = match menu.target {
-        EditorTextTarget::ScoreNotation(source) | EditorTextTarget::ScorePerformance(source) => {
+        EditorTextTarget::ScoreNotation(source)
+        | EditorTextTarget::ScorePerformance(source)
+        | EditorTextTarget::ScoreDetails(source) => {
             Some(source)
         }
         _ => None,
@@ -762,8 +897,13 @@ pub(super) fn display(document: &EditorDocument) -> Text {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let controls = if document.text_entry.is_some() {
+        "Enter/Tab: accept field  Esc: cancel field"
+    } else {
+        "Enter: apply  Esc: discard  F2: edit field"
+    };
     Text::new(format!(
-        "{}  //  {section}\n{identity}  |  Page {} of {}\n\n{rows_text}\n\n{}",
+        "{}  //  {section}\n{identity}  |  Page {} of {}\n\n{rows_text}\n\n{controls}\n{}",
         document.chart.title,
         page_start / 10 + 1,
         rows.len().div_ceil(10),
@@ -771,7 +911,158 @@ pub(super) fn display(document: &EditorDocument) -> Text {
     ))
 }
 
-/// Dynamic choices update only the draft until Apply commits, preserving pitch and hints. AI_CODE
+/// Pitch choices honor tuning and capo, and remap guidance against the draft pitch. AI_CODE
+#[test]
+fn note_details_pitch_remaps_playable_string_and_keeps_other_hints() {
+    let mut document = new_chart_document();
+    let mut track = new_track(InstrumentKind::Strings);
+    track.tuning = Some(Tuning { strings: vec!["E2".into(), "A2".into(), "D3".into()] });
+    track.capo = Some(2);
+    document.chart.tracks.push(track);
+    assert!(sheet_edit_pitch(&mut document, 0, 47, &SheetTools::default()));
+    document.chart.tracks[0].notes[0].performance = Some(PerformanceHints {
+        preferred_string: Some(1), palm_mute: true, ..default()
+    });
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let rows = fields(&document, &menu);
+    let row = rows.iter().find(|row| row.path == "/note").unwrap();
+    assert_eq!(display_value(&menu, row), "B2 (MIDI 47)");
+    let FieldKind::Choices(choices) = &row.kind else { panic!("note must use choices") };
+    assert_eq!(choices.first(), Some(&json!(42)));
+    assert_eq!(choices.last(), Some(&json!(76)));
+    assert!(!choices.contains(&json!(41)));
+    adjust(&document, &mut menu, row, 1);
+    assert_eq!(menu.draft["preferred_string"], 1);
+    assert_eq!(menu.draft["preferred_fret"], 1);
+    adjust(&document, &mut menu, row, -1);
+    adjust(&document, &mut menu, row, -1);
+    assert_eq!(menu.draft["note"], 46);
+    assert_eq!(menu.draft["preferred_string"], 0);
+    assert_eq!(menu.draft["preferred_fret"], 4);
+    assert!(document.chart.tracks[0].notes[0].note() == Some(47));
+    let rows = fields(&document, &menu);
+    let string = rows.iter().find(|row| row.path == "/preferred_string").unwrap();
+    let FieldKind::Choices(strings) = &string.kind else { panic!("string must use choices") };
+    assert!(!strings.contains(&json!(1)));
+    replace_score_section(&mut document, menu.target, &menu.draft.to_string()).unwrap();
+    let event = &document.chart.tracks[0].notes[0];
+    assert_eq!(event.note(), Some(46));
+    assert_eq!(event.performance.as_ref().unwrap().preferred_string, Some(0));
+    assert!(event.performance.as_ref().unwrap().palm_mute);
+}
+
+/// Capo-extended notes remain playable through validation and gameplay projection. AI_CODE
+#[test]
+fn note_details_capo_high_fret_is_playable() {
+    let mut document = new_chart_document();
+    let mut track = new_track(InstrumentKind::Strings);
+    track.tuning = Some(Tuning { strings: vec!["E2".into()] });
+    track.capo = Some(2);
+    document.chart.tracks.push(track);
+    assert!(sheet_edit_pitch(&mut document, 0, 65, &SheetTools::default()));
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let rows = fields(&document, &menu);
+    let row = rows.iter().find(|row| row.path == "/note").unwrap();
+    adjust(&document, &mut menu, row, 1);
+    assert_eq!(menu.draft["note"], 66);
+    replace_score_section(&mut document, menu.target, &menu.draft.to_string()).unwrap();
+    let notes = document.chart.string_notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].fret, 24);
+}
+
+/// Clearing hints retains edits to pitch and notation in the combined draft. AI_CODE
+#[test]
+fn note_details_clear_hints_preserves_pitch_and_notation() {
+    let mut document = new_chart_document();
+    document.chart.tracks.push(new_track(InstrumentKind::Strings));
+    assert!(sheet_edit_pitch(&mut document, 0, 40, &SheetTools::default()));
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let rows = fields(&document, &menu);
+    adjust(&document, &mut menu, rows.iter().find(|row| row.path == "/note").unwrap(), 1);
+    adjust(&document, &mut menu, rows.iter().find(|row| row.path == "/attack").unwrap(), 1);
+    adjust(&document, &mut menu, rows.iter().find(|row| matches!(row.kind, FieldKind::ClearHints)).unwrap(), 1);
+    assert_eq!(menu.draft["note"], 41);
+    assert_eq!(menu.draft["length"], 4);
+    assert!(menu.draft.get("attack").is_none());
+    replace_score_section(&mut document, menu.target, &menu.draft.to_string()).unwrap();
+    assert_eq!(document.chart.tracks[0].notes[0].note(), Some(41));
+}
+
+/// Voice choices use the declared range, including the lowest MIDI octave. AI_CODE
+#[test]
+fn note_details_voice_range_and_cancel() {
+    let mut document = new_chart_document();
+    let mut track = new_track(InstrumentKind::Voice);
+    track.vocal_range = Some(VocalRange { low: "C-1".into(), high: "D-1".into() });
+    document.chart.tracks.push(track);
+    assert!(sheet_edit_pitch(&mut document, 0, 0, &SheetTools::default()));
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let rows = fields(&document, &menu);
+    let row = rows.iter().find(|row| row.path == "/note").unwrap();
+    let FieldKind::Choices(choices) = &row.kind else { panic!("note must use choices") };
+    assert_eq!(choices, &vec![json!(0), json!(1), json!(2)]);
+    assert_eq!(display_value(&menu, row), "C-1 (MIDI 0)");
+    adjust(&document, &mut menu, row, 1);
+    assert_eq!(menu.draft["note"], 1);
+    assert_eq!(document.chart.tracks[0].notes[0].note(), Some(0));
+}
+
+/// Pitch changes cannot invalidate an explicit tie or bypass playability validation. AI_CODE
+#[test]
+fn note_details_rejects_unplayable_pitch_and_broken_tie() {
+    let mut document = new_chart_document();
+    document.chart.tracks.push(new_track(InstrumentKind::Strings));
+    assert!(sheet_edit_pitch(&mut document, 0, 40, &SheetTools::default()));
+    assert!(sheet_edit_pitch(&mut document, 960, 40, &SheetTools::default()));
+    let track = &mut document.chart.tracks[0];
+    track.ties.push(EventRelation {
+        from: track.notes[0].id.clone().unwrap(),
+        to: track.notes[1].id.clone().unwrap(),
+    });
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let before = serde_json::to_value(&document.chart).unwrap();
+    menu.draft["note"] = json!(1);
+    assert!(replace_score_section(&mut document, menu.target, &menu.draft.to_string()).is_err());
+    menu.draft["note"] = json!(41);
+    assert!(replace_score_section(&mut document, menu.target, &menu.draft.to_string()).is_err());
+    assert_eq!(serde_json::to_value(&document.chart).unwrap(), before);
+}
+
+/// Combined note-details menus expose notation and performance in separate labeled sections. AI_CODE
+#[test]
+fn combined_note_menu_has_both_sections() {
+    let mut document = new_chart_document();
+    document
+        .chart
+        .tracks
+        .push(new_track(InstrumentKind::Strings));
+    assert!(sheet_edit_pitch(
+        &mut document,
+        0,
+        61,
+        &SheetTools::default()
+    ));
+    open(
+        &mut document,
+        EditorTextTarget::ScoreDetails(EventSource::Track(0)),
+    )
+    .unwrap();
+    let menu = document.inspector.as_ref().unwrap();
+    let rows = fields(&document, menu);
+    assert!(rows.iter().any(|row| row.label == "NOTATION"));
+    assert!(rows.iter().any(|row| row.label == "PERFORMANCE"));
+    assert!(rows.iter().any(|row| row.path == "/dynamic"));
+    assert!(rows.iter().any(|row| row.path == "/attack"));
+    assert!(!rows.iter().any(|row| row.label == "Apply changes"));
+}
+
+/// Dynamic choices update only the draft until committed, preserving pitch and hints. AI_CODE
 #[test]
 fn notation_menu_sets_mf_transactionally() {
     let mut document = new_chart_document();
@@ -844,11 +1135,12 @@ fn note_menu_keyboard_applies_dynamic_and_cancels_draft() {
     );
     for key in [
         KeyCode::ArrowDown,
+        KeyCode::ArrowDown,
+        KeyCode::ArrowDown,
         KeyCode::ArrowRight,
         KeyCode::ArrowRight,
         KeyCode::ArrowRight,
         KeyCode::ArrowRight,
-        KeyCode::End,
         KeyCode::Enter,
     ] {
         {
@@ -869,10 +1161,10 @@ fn note_menu_keyboard_applies_dynamic_and_cancels_draft() {
     let before = serde_json::to_string(&document.chart).unwrap();
     open(
         &mut app.world_mut().resource_mut::<EditorDocument>(),
-        EditorTextTarget::ScorePerformance(EventSource::Track(0)),
+        EditorTextTarget::ScoreDetails(EventSource::Track(0)),
     )
     .unwrap();
-    for key in [KeyCode::ArrowRight, KeyCode::Escape] {
+    for key in [KeyCode::ArrowDown, KeyCode::ArrowRight, KeyCode::Escape] {
         {
             let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keyboard.reset_all();
@@ -883,6 +1175,77 @@ fn note_menu_keyboard_applies_dynamic_and_cancels_draft() {
     let document = app.world().resource::<EditorDocument>();
     assert!(document.inspector.is_none());
     assert_eq!(serde_json::to_string(&document.chart).unwrap(), before);
+}
+
+/// Scalar entry accepts or cancels only the field, leaving the full draft open. AI_CODE
+#[test]
+fn note_menu_scalar_entry_accepts_or_cancels_the_field() {
+    let mut document = new_chart_document();
+    document.chart.tracks.push(new_track(InstrumentKind::Strings));
+    assert!(sheet_edit_pitch(&mut document, 0, 61, &SheetTools::default()));
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let menu = document.inspector.as_ref().unwrap();
+    let dots = fields(&document, menu).iter().position(|row| row.path == "/dots").unwrap();
+    document.inspector.as_mut().unwrap().focus = dots;
+
+    let mut app = App::new();
+    app.add_message::<KeyboardInput>()
+        .insert_resource(ButtonInput::<KeyCode>::default())
+        .insert_resource(document)
+        .insert_resource(EditorLibraries { tunings: Vec::new(), kits: Vec::new() })
+        .add_systems(Update, editor_tracks_input);
+
+    for (key, value) in [(KeyCode::F2, None), (KeyCode::Enter, Some("1"))] {
+        if let Some(value) = value {
+            app.world_mut().resource_mut::<EditorDocument>().text_entry.as_mut().unwrap().buffer = value.into();
+        }
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(key);
+        app.update();
+    }
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_some());
+    assert!(document.text_entry.is_none());
+    assert_eq!(document.inspector.as_ref().unwrap().draft["dots"], 1);
+    assert_eq!(document.chart.tracks[0].notes[0].dots, 0);
+
+    for (key, value) in [(KeyCode::F2, None), (KeyCode::Enter, Some("255"))] {
+        if let Some(value) = value {
+            app.world_mut().resource_mut::<EditorDocument>().text_entry.as_mut().unwrap().buffer = value.into();
+        }
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(key);
+        app.update();
+    }
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_some());
+    assert!(document.text_entry.is_some());
+    assert_eq!(document.inspector.as_ref().unwrap().draft["dots"], 1);
+    assert!(document.status.contains("Enter a value"));
+
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::Escape);
+    }
+    app.update();
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_some());
+    assert!(document.text_entry.is_none());
+    assert_eq!(document.inspector.as_ref().unwrap().draft["dots"], 1);
+    assert_eq!(document.chart.tracks[0].notes[0].dots, 0);
+
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::Enter);
+    }
+    app.update();
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_none());
+    assert_eq!(document.chart.tracks[0].notes[0].dots, 1);
 }
 
 /// Guidance choices derive matching frets and preserve all hidden or unrelated hints. AI_CODE
@@ -959,7 +1322,7 @@ fn note_menu_numeric_entry_validates_and_returns_to_menu() {
     .unwrap();
     document.inspector.as_mut().unwrap().focus = 2;
     let mut keys = ButtonInput::<KeyCode>::default();
-    keys.press(KeyCode::Enter);
+    keys.press(KeyCode::F2);
     input(&mut document, &keys, None, None);
     assert!(matches!(
         document.text_entry.as_ref().unwrap().target,
@@ -1016,8 +1379,7 @@ fn note_menu_invalid_apply_retains_draft() {
     assert!(!text.0.contains("{\""));
 }
 
-/// Mouse hover focuses a field without touching the draft, and a click activates the row
-/// like Enter; the mouse map exposes the visible page starting at text line 3. AI_CODE
+/// Mouse hover focuses a field without touching the draft; clicking activates it. AI_CODE
 #[test]
 fn note_menu_mouse_hover_focuses_and_click_activates() {
     let mut document = new_chart_document();
