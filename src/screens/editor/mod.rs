@@ -390,6 +390,7 @@ pub(crate) enum SheetToolAction {
     StopPreview,
     SelectRange,
     BulkEdit,
+    NoteDetails,
 }
 
 /// A fret button in the tab editor's note-choice dialog.
@@ -2546,11 +2547,13 @@ pub(crate) fn setup_editor(mut commands: Commands) {
         ("STOP", SheetToolAction::StopPreview),
         ("SELECT", SheetToolAction::SelectRange),
         ("BULK EDIT", SheetToolAction::BulkEdit),
+        ("NOTE DETAILS", SheetToolAction::NoteDetails),
     ];
     for (index, (label, action)) in toolbar.into_iter().enumerate() {
         let (column, row) = match action {
             SheetToolAction::SelectRange => (3, 1),
             SheetToolAction::BulkEdit => (4, 1),
+            SheetToolAction::NoteDetails => (5, 1),
             SheetToolAction::TabSnap => (0, 0),
             SheetToolAction::ZoomIn => (1, 0),
             _ => (index % 12, index / 12),
@@ -2673,6 +2676,15 @@ pub(crate) fn sheet_toolbar_input(
         }
         SheetToolAction::BulkEdit => {
             if let Err(error) = bulk::open(&mut document) { document.status = error; }
+        }
+        SheetToolAction::NoteDetails => {
+            if let Some(source) = focused_event_source(&document) {
+                if let Err(error) = inspector::open(&mut document, EditorTextTarget::ScoreDetails(source)) {
+                    document.status = error;
+                }
+            } else {
+                document.status = "No event selected at this position".into();
+            }
         }
         SheetToolAction::PlayPause => document.toggle_preview(),
         SheetToolAction::StopPreview => document.stop_preview(),
@@ -2808,9 +2820,10 @@ pub(crate) fn sheet_toolbar_display(
                 SheetToolAction::Remove => Some(9), SheetToolAction::Piece => Some(10),
                 SheetToolAction::TabSnap => Some(11), SheetToolAction::ZoomIn => Some(12),
                 SheetToolAction::ZoomOut => Some(13), SheetToolAction::SelectRange => Some(14),
-                SheetToolAction::BulkEdit => Some(15), SheetToolAction::SheetDivisionDown => Some(16),
-                SheetToolAction::SheetDivisionUp => Some(17), SheetToolAction::PlayPause => Some(18),
-                SheetToolAction::StopPreview => Some(19), SheetToolAction::Slide => Some(20), _ => None,
+                SheetToolAction::BulkEdit => Some(15), SheetToolAction::NoteDetails => Some(16),
+                SheetToolAction::SheetDivisionDown => Some(17), SheetToolAction::SheetDivisionUp => Some(18),
+                SheetToolAction::PlayPause => Some(19), SheetToolAction::StopPreview => Some(20),
+                SheetToolAction::Slide => Some(21), _ => None,
             }
         } else {
             Some(match action {
@@ -2820,11 +2833,12 @@ pub(crate) fn sheet_toolbar_display(
                 SheetToolAction::Rest => 7, SheetToolAction::Tie => 8, SheetToolAction::Remove => 9,
                 SheetToolAction::Voice => 10, SheetToolAction::Dynamic => 11,
                 SheetToolAction::Articulation => 12, SheetToolAction::Piece => 13, SheetToolAction::Slur => 14,
-                SheetToolAction::Slide => 17,
+                SheetToolAction::Slide => 18,
                 SheetToolAction::SelectRange => 15, SheetToolAction::BulkEdit => 16,
-                SheetToolAction::SheetDenser => 18, SheetToolAction::SheetSpacer => 19,
-                SheetToolAction::SheetDivisionDown => 20, SheetToolAction::SheetDivisionUp => 21,
-                SheetToolAction::PlayPause => 22, SheetToolAction::StopPreview => 23,
+                SheetToolAction::NoteDetails => 17,
+                SheetToolAction::SheetDenser => 19, SheetToolAction::SheetSpacer => 20,
+                SheetToolAction::SheetDivisionDown => 21, SheetToolAction::SheetDivisionUp => 22,
+                SheetToolAction::PlayPause => 23, SheetToolAction::StopPreview => 24,
                 _ => 0,
             })
         };
@@ -2839,7 +2853,7 @@ pub(crate) fn sheet_toolbar_display(
                 .is_some_and(|track| track.kind == InstrumentKind::Strings),
             SheetToolAction::Duration | SheetToolAction::Dots | SheetToolAction::Tuplet
             | SheetToolAction::Rest | SheetToolAction::Tie => true,
-            SheetToolAction::SelectRange | SheetToolAction::BulkEdit => true,
+            SheetToolAction::SelectRange | SheetToolAction::BulkEdit | SheetToolAction::NoteDetails => true,
             SheetToolAction::Remove
             | SheetToolAction::PlayPause
             | SheetToolAction::StopPreview
@@ -2870,6 +2884,7 @@ pub(crate) fn sheet_toolbar_display(
             SheetToolAction::Slide => tools.slide,
             SheetToolAction::SelectRange => document.selection_mode,
             SheetToolAction::BulkEdit => !bulk::selected_sources(&document).is_empty(),
+            SheetToolAction::NoteDetails => false,
             SheetToolAction::PlayPause => document.playback.playing,
             SheetToolAction::StopPreview => false,
             SheetToolAction::Duration => false,
@@ -2962,6 +2977,76 @@ fn editor_toolbar_cycles_duration_and_notehead() {
         app.world_mut().trigger(Activate { entity: notehead });
         assert_eq!(app.world().resource::<SheetTools>().notehead, expected);
     }
+}
+
+/// Note Details opens the focused event in both views and respects modal editors. AI_CODE
+#[test]
+fn editor_note_details_button_opens_focused_event() {
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    assert!(sheet_edit_pitch(&mut document, 0, 40, &SheetTools::default()));
+    assert!(sheet_edit_pitch(&mut document, 0, 43, &SheetTools::default()));
+    document.event_focus = 1;
+    let selected = focused_event_source(&document).unwrap();
+    let mut app = App::new();
+    app.insert_resource(document)
+        .insert_resource(SheetTools::default())
+        .insert_resource(PersistentSettings::default())
+        .add_observer(sheet_toolbar_input);
+    let button = app.world_mut().spawn(SheetToolAction::NoteDetails).id();
+    for mode in [EditorViewMode::Sheet, EditorViewMode::Tab] {
+        app.world_mut().resource_mut::<EditorDocument>().view_mode = mode;
+        app.world_mut().trigger(Activate { entity: button });
+        let document = app.world().resource::<EditorDocument>();
+        assert!(matches!(document.inspector.as_ref().map(|menu| menu.target),
+            Some(EditorTextTarget::ScoreDetails(source)) if source == selected));
+        app.world_mut().resource_mut::<EditorDocument>().status = "Draft open".into();
+        app.world_mut().trigger(Activate { entity: button });
+        assert_eq!(app.world().resource::<EditorDocument>().status, "Draft open");
+        app.world_mut().resource_mut::<EditorDocument>().inspector = None;
+    }
+    let mut document = app.world_mut().resource_mut::<EditorDocument>();
+    document.current_tick = 960;
+    drop(document);
+    app.world_mut().trigger(Activate { entity: button });
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_none());
+    assert!(document.status.contains("No event selected"));
+}
+
+/// Both score views show Note Details next to Bulk Edit and hide it in modal menus. AI_CODE
+#[test]
+fn editor_note_details_button_visibility_and_position() {
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    assert!(sheet_edit_pitch(&mut document, 0, 40, &SheetTools::default()));
+    let mut app = App::new();
+    app.insert_resource(document)
+        .insert_resource(SheetTools::default())
+        .insert_resource(PersistentSettings::default())
+        .add_systems(Update, sheet_toolbar_display);
+    let bulk = app.world_mut().spawn((
+        SheetToolAction::BulkEdit, BackgroundColor::default(), Visibility::Hidden,
+        Text::new("BULK EDIT"), Node::default(),
+    )).id();
+    let details = app.world_mut().spawn((
+        SheetToolAction::NoteDetails, BackgroundColor::default(), Visibility::Hidden,
+        Text::new("NOTE DETAILS"), Node::default(),
+    )).id();
+    for mode in [EditorViewMode::Sheet, EditorViewMode::Tab] {
+        app.world_mut().resource_mut::<EditorDocument>().view_mode = mode;
+        app.update();
+        let world = app.world();
+        assert_eq!(*world.get::<Visibility>(details).unwrap(), Visibility::Inherited);
+        assert_eq!(world.get::<Node>(details).unwrap().top, world.get::<Node>(bulk).unwrap().top);
+        let Val::Percent(details_left) = world.get::<Node>(details).unwrap().left else { panic!("expected percent") };
+        let Val::Percent(bulk_left) = world.get::<Node>(bulk).unwrap().left else { panic!("expected percent") };
+        assert!((details_left - bulk_left - 100.0 / 12.0).abs() < 0.001);
+    }
+    inspector::open(&mut app.world_mut().resource_mut::<EditorDocument>(),
+        EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    app.update();
+    assert_eq!(*app.world().get::<Visibility>(details).unwrap(), Visibility::Hidden);
 }
 
 /// Sheet placement saves the selected string notehead and natural harmonic hint. AI_CODE

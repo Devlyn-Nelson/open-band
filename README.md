@@ -409,8 +409,8 @@ to the snap grid, capped before the next note on that string/lane.
 #### Score Relationships And Navigation
 
 Notation and performance use keyboard field menus. Select an event with
-`U` / `O` (previous/next event) and `J` (stacked event), then open `Ctrl+E` or
-`Ctrl+P`. `Ctrl+L` edits relationships for the focused track; `Ctrl+M` edits
+`U` / `O` (previous/next event) and `J` (stacked event), then click **NOTE DETAILS**
+beside **BULK EDIT** or press `Ctrl+E` / `Ctrl+P`. `Ctrl+L` edits relationships for the focused track; `Ctrl+M` edits
 navigation across the document. These shortcuts work in either view and in metadata mode.
 
 | Menu Key | Action |
