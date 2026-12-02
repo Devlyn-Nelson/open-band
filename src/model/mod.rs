@@ -970,6 +970,7 @@ pub(crate) struct ChartEvent {
     pub(crate) stem: Option<StemDirection>,
     pub(crate) grace: Option<GraceSpec>,
     pub(crate) notehead: Notehead,
+    pub(crate) notehead_explicit: bool,
     pub(crate) performance: Option<PerformanceHints>,
     pub(crate) content: NoteContent,
 }
@@ -977,7 +978,7 @@ pub(crate) struct ChartEvent {
 impl ChartEvent {
     /// Resolve older harmonic performance hints to their conventional written shape. AI_CODE
     pub(crate) fn written_notehead(&self) -> Notehead {
-        if self.notehead == Notehead::Standard
+        if !self.notehead_explicit && self.notehead == Notehead::Standard
             && self.performance.as_ref().is_some_and(|hints| hints.harmonic.is_some())
         {
             Notehead::Harmonic
@@ -1098,8 +1099,8 @@ struct ChartEventFields {
     stem: Option<StemDirection>,
     #[serde(default)]
     grace: Option<GraceSpec>,
-    #[serde(default)]
-    notehead: Notehead,
+    #[serde(default, deserialize_with = "deserialize_optional_notehead")]
+    notehead: Option<Notehead>,
     #[serde(default)]
     performance: Option<PerformanceInput>,
     #[serde(default)]
@@ -1110,6 +1111,14 @@ struct ChartEventFields {
     piece: Option<String>,
     #[serde(default)]
     rest: bool,
+}
+
+/// Distinguish an omitted notehead from an explicit standard override. AI_CODE
+fn deserialize_optional_notehead<'de, D>(deserializer: D) -> Result<Option<Notehead>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Notehead::deserialize(deserializer).map(Some)
 }
 
 /// AI_CODE
@@ -1286,7 +1295,8 @@ impl<'de> Deserialize<'de> for ChartEvent {
             articulations: fields.articulations,
             stem: fields.stem,
             grace: fields.grace,
-            notehead: fields.notehead,
+            notehead: fields.notehead.unwrap_or_default(),
+            notehead_explicit: fields.notehead.is_some(),
             performance,
             content,
         })
@@ -1325,8 +1335,8 @@ impl Serialize for ChartEvent {
             stem: Option<StemDirection>,
             #[serde(skip_serializing_if = "Option::is_none")]
             grace: Option<GraceSpec>,
-            #[serde(skip_serializing_if = "notehead_is_standard")]
-            notehead: Notehead,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            notehead: Option<Notehead>,
             #[serde(skip_serializing_if = "Option::is_none")]
             performance: Option<&'a PerformanceHints>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -1340,9 +1350,6 @@ impl Serialize for ChartEvent {
         }
         fn is_zero(value: &u8) -> bool {
             *value == 0
-        }
-        fn notehead_is_standard(value: &Notehead) -> bool {
-            *value == Notehead::Standard
         }
         fn is_false(value: &bool) -> bool {
             !*value
@@ -1377,7 +1384,7 @@ impl Serialize for ChartEvent {
             articulations: &self.articulations,
             stem: self.stem,
             grace: self.grace.clone(),
-            notehead: self.notehead,
+            notehead: (self.notehead_explicit || self.notehead != Notehead::Standard).then_some(self.notehead),
             performance: self.performance.as_ref(),
             note,
             spelling,

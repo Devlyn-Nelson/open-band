@@ -37,7 +37,46 @@
       "clef": null,
       "key_signature": null,
       "capo": null,
-      "notes": [],
+      "notes": [
+        {
+          "id": "event-000017",
+          "start": 3840,
+          "length": 4,
+          "note": 77,
+          "spelling": {
+            "step": "F",
+            "alter": 0,
+            "octave": 5
+          }
+        },
+        {
+          "id": "event-000018",
+          "start": 4800,
+          "length": 4,
+          "notehead": "unpitched",
+          "note": 77,
+          "spelling": {
+            "step": "F",
+            "alter": 0,
+            "octave": 5
+          }
+        },
+        {
+          "id": "event-000019",
+          "start": 5760,
+          "length": 4,
+          "notehead": "harmonic",
+          "performance": {
+            "harmonic": "natural"
+          },
+          "note": 77,
+          "spelling": {
+            "step": "F",
+            "alter": 0,
+            "octave": 5
+          }
+        }
+      ],
       "ties": [],
       "slurs": [],
       "phrases": [],

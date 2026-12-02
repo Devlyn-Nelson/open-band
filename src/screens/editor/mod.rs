@@ -1249,6 +1249,7 @@ pub(super) fn sheet_edit_spelled_pitch_at_tick(
         stem: None,
         grace: None,
         notehead: if track.kind == InstrumentKind::Strings && !tools.rest { tools.notehead } else { Notehead::Standard },
+        notehead_explicit: track.kind == InstrumentKind::Strings && !tools.rest && tools.notehead != Notehead::Standard,
         performance: (track.kind == InstrumentKind::Strings && !tools.rest && tools.notehead == Notehead::Harmonic)
             .then(|| PerformanceHints { harmonic: Some(HarmonicKind::Natural), ..default() }),
         content: if tools.rest {
@@ -1513,6 +1514,7 @@ pub(super) fn sheet_edit_percussion_piece_at_tick(
         stem: None,
         grace: None,
         notehead: Notehead::Standard,
+        notehead_explicit: false,
         performance: None,
         content: NoteContent::Percussive { piece: piece_name },
     };

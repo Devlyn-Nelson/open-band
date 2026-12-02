@@ -101,6 +101,17 @@ fn draft_pitch(menu: &EventInspector, event: &ChartEvent) -> Option<u8> {
         .or_else(|| event.note())
 }
 
+/// Resolve an implicit notehead from the current performance draft. AI_CODE
+fn draft_notehead(menu: &EventInspector) -> &str {
+    menu.draft.get("notehead").and_then(Value::as_str).unwrap_or_else(|| {
+        if menu.draft.get("harmonic").is_some_and(|value| !value.is_null()) {
+            "harmonic"
+        } else {
+            "standard"
+        }
+    })
+}
+
 /// Open a menu from the existing section serializer without exposing its JSON buffer. AI_CODE
 pub(super) fn open(document: &mut EditorDocument, target: EditorTextTarget) -> Result<(), String> {
     begin_score_section_edit(document, target)?;
@@ -172,6 +183,9 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
             &["ppp", "pp", "mp", "mf", "f", "ff", "fff"],
             true,
         ));
+        if combined && event.note().is_some() {
+            rows.push(choices("Notehead", "/notehead", &["standard", "unpitched", "harmonic"], false));
+        }
         rows.push(number("Dots", "/dots", 0.0, 2.0, 1.0));
         rows.push(number("Voice", "/voice", 1.0, 4.0, 1.0));
         rows.push(number("Staff", "/staff", 1.0, 16.0, 1.0));
@@ -442,11 +456,14 @@ fn adjust(document: &EditorDocument, menu: &mut EventInspector, row: &Field, del
         }
         return;
     }
-    let current = menu
+    let mut current = menu
         .draft
         .pointer(&row.path)
         .cloned()
         .unwrap_or(Value::Null);
+    if row.path == "/notehead" && current.is_null() {
+        current = json!(draft_notehead(menu));
+    }
     let value = match &row.kind {
         FieldKind::Choices(values) if !values.is_empty() => {
             if row.path == "/note" && !values.contains(&current) {
@@ -615,6 +632,7 @@ fn clear(menu: &mut EventInspector, row: &Field) {
     } else {
         let value = match row.path.as_str() {
             "/length" => json!(4),
+            "/notehead" => json!("standard"),
             "/voice" | "/staff" => json!(1),
             "/dots" => json!(0),
             "/tied" | "/palm_mute" => json!(false),
@@ -770,6 +788,9 @@ pub(super) fn commit_value(document: &mut EditorDocument, buffer: &str) -> Resul
 /// Format field values as musical labels rather than JSON syntax. AI_CODE
 fn display_value(menu: &EventInspector, row: &Field) -> String {
     let value = menu.draft.pointer(&row.path).unwrap_or(&Value::Null);
+    if row.path == "/notehead" && value.is_null() {
+        return draft_notehead(menu).into();
+    }
     if let FieldKind::Articulation(mark) = row.kind {
         return if value
             .as_array()
@@ -951,6 +972,81 @@ fn note_details_pitch_remaps_playable_string_and_keeps_other_hints() {
     assert_eq!(event.note(), Some(46));
     assert_eq!(event.performance.as_ref().unwrap().preferred_string, Some(0));
     assert!(event.performance.as_ref().unwrap().palm_mute);
+}
+
+/// Notehead choices are transactional and preserve legacy harmonic guidance. AI_CODE
+#[test]
+fn note_details_notehead_override_preserves_harmonic_hints() {
+    let mut document = new_chart_document();
+    let mut track = new_track(InstrumentKind::Strings);
+    track.notes = serde_json::from_str(r#"[
+        {"start":0,"length":4,"note":"E2","performance":{"harmonic":"natural","palm_mute":true}}
+    ]"#).unwrap();
+    document.chart.tracks.push(track);
+    let target = EditorTextTarget::ScoreDetails(EventSource::Track(0));
+    assert_eq!(document.chart.tracks[0].notes[0].written_notehead(), Notehead::Harmonic);
+    open(&mut document, target).unwrap();
+    apply(&mut document).unwrap();
+    assert!(serde_json::to_value(&document.chart.tracks[0].notes[0]).unwrap().get("notehead").is_none());
+
+    for apply_changes in [false, true] {
+        open(&mut document, target).unwrap();
+        let menu = document.inspector.as_ref().unwrap();
+        let rows = fields(&document, menu);
+        let head = rows.iter().position(|row| row.path == "/notehead").unwrap();
+        assert_eq!(display_value(menu, &rows[head]), "harmonic");
+        document.inspector.as_mut().unwrap().focus = head;
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::ArrowRight);
+        input(&mut document, &keys, None, None);
+        assert_eq!(document.chart.tracks[0].notes[0].written_notehead(), Notehead::Harmonic);
+        let menu = document.inspector.as_ref().unwrap();
+        assert_eq!(display_value(menu, &fields(&document, menu)[head]), "standard");
+        keys.reset_all();
+        keys.press(if apply_changes { KeyCode::Enter } else { KeyCode::Escape });
+        input(&mut document, &keys, None, None);
+        assert_eq!(document.chart.tracks[0].notes[0].written_notehead(),
+            if apply_changes { Notehead::Standard } else { Notehead::Harmonic });
+    }
+
+    let event = &document.chart.tracks[0].notes[0];
+    assert_eq!(event.performance.as_ref().unwrap().harmonic, Some(HarmonicKind::Natural));
+    assert!(event.performance.as_ref().unwrap().palm_mute);
+    let saved = serde_json::to_value(event).unwrap();
+    assert_eq!(saved["notehead"], "standard");
+    let reloaded: ChartEvent = serde_json::from_value(saved).unwrap();
+    assert_eq!(reloaded.written_notehead(), Notehead::Standard);
+    assert_eq!(reloaded.performance.unwrap().harmonic, Some(HarmonicKind::Natural));
+}
+
+/// Default heads cycle through the supported shapes without altering pitch or hints. AI_CODE
+#[test]
+fn note_details_cycles_notehead_shapes() {
+    let mut document = new_chart_document();
+    document.chart.tracks.push(new_track(InstrumentKind::Voice));
+    assert!(sheet_edit_pitch(&mut document, 0, 60, &SheetTools::default()));
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let rows = fields(&document, &menu);
+    let head = rows.iter().find(|row| row.path == "/notehead").unwrap();
+    assert_eq!(display_value(&menu, head), "standard");
+    adjust(&document, &mut menu, head, 1);
+    assert_eq!(display_value(&menu, head), "unpitched");
+    document.inspector = Some(menu);
+    apply(&mut document).unwrap();
+    assert_eq!(document.chart.tracks[0].notes[0].written_notehead(), Notehead::Unpitched);
+    open(&mut document, EditorTextTarget::ScoreDetails(EventSource::Track(0))).unwrap();
+    let mut menu = document.inspector.take().unwrap();
+    let rows = fields(&document, &menu);
+    let head = rows.iter().find(|row| row.path == "/notehead").unwrap();
+    adjust(&document, &mut menu, head, 1);
+    assert_eq!(display_value(&menu, head), "harmonic");
+    document.inspector = Some(menu);
+    apply(&mut document).unwrap();
+    let event = &document.chart.tracks[0].notes[0];
+    assert_eq!(event.written_notehead(), Notehead::Harmonic);
+    assert_eq!(event.note(), Some(60));
+    assert!(event.performance.as_ref().is_none_or(|hints| hints.harmonic.is_none()));
 }
 
 /// Capo-extended notes remain playable through validation and gameplay projection. AI_CODE

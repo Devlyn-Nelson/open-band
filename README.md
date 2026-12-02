@@ -300,9 +300,10 @@ snap interval: up moves left (earlier), down moves right (later), clamped at tic
 Sheet mode shows a staff starting at the shared position, with visible measures expanding
 to fill the available window width while keeping beat spacing readable. Standard noteheads
 are hollow for whole/half notes and filled for quarter/eighth/sixteenth notes.
-Unpitched string notes use an X notehead and harmonics use a diamond. Existing notes
-with harmonic performance hints also display as diamonds. New harmonic notes default
-to a natural harmonic; the performance inspector can change the harmonic type.
+Unpitched string notes use an X notehead and harmonics use a diamond. Notes without an
+explicit notehead and with harmonic performance hints also display as diamonds. New
+harmonic notes default to a natural harmonic; the performance inspector can change the
+harmonic type.
 Noteheads are centered on their written lines/spaces for every voice. Whole rests
 hang below the fourth staff line; half rests sit above the middle line as solid blocks.
 Staccato dots and tenuto dashes sit just below the up-stem noteheads. Other articulation marks stack
@@ -441,8 +442,11 @@ The Notation section offers a **Note** choice for pitched events, showing its na
 number. Choices follow the track tuning, capo and frets 0-24, or the configured vocal range
 (all MIDI notes when no vocal range is set). Changing pitch clears its written spelling and
 keeps the preferred string when playable, otherwise choosing the nearest playable string.
-Tied notes must be changed together using bulk edit. The section also offers note length,
-dynamic, dots, voice/staff, tie, written spelling, custom tuplet counts, stem direction, individual articulation toggles,
+Tied notes must be changed together using bulk edit. **Notehead** selects standard, unpitched,
+or harmonic for pitched notes independently of performance hints; choosing standard overrides
+the automatic diamond for harmonic hints without clearing them. The section also offers note
+length, dynamic, dots, voice/staff, tie, written spelling, custom tuplet counts, stem direction,
+individual articulation toggles,
 grace kind/slash/principal/order, and chord ID. Spelling choices are generated from
 the existing MIDI pitch: choose D-flat 4 instead of C-sharp 4 without changing the sound.
 Grace principals are selected from existing event IDs, not typed as JSON.
@@ -675,7 +679,9 @@ String events may also describe notation and intended performance guidance:
 }
 ```
 
-- `notehead`: optional `standard` (the default), `unpitched`, or `harmonic`.
+- `notehead`: optional `standard`, `unpitched`, or `harmonic`. When omitted, the
+  head defaults to standard, or harmonic if a harmonic performance hint is present.
+  An explicit `standard` overrides the harmonic hint's automatic diamond.
   Unpitched events retain a reference `note` for staff position and string mapping;
   tab placement uses the selected open string. Current gameplay still treats that
   reference pitch as a pitched target and does not detect unpitched attacks separately.
