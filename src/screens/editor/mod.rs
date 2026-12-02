@@ -55,6 +55,8 @@ pub(crate) struct EditorDocument {
     history: EditorHistory,
     playback: playback::EditorPlayback,
     selection: Option<bulk::TabSelection>,
+    selection_notes: Option<Vec<EventSource>>,
+    sheet_selection_drag: Option<sheet::SheetSelectionDrag>,
     selection_mode: bool,
     reference_page: usize,
     selection_drag: bool,
@@ -65,7 +67,6 @@ pub(crate) struct EditorDocument {
     pub(crate) track_focus: usize,
     pub(crate) current_tick: u32,
     pub(crate) view_mode: EditorViewMode,
-    pub(crate) event_focus: usize,
     pub(crate) event_text_cursor: Option<usize>,
     pub(crate) text_entry: Option<EditorTextEntry>,
     pub(crate) inspector: Option<inspector::EventInspector>,
@@ -94,7 +95,6 @@ struct EditorHistory {
 struct EditorSnapshot {
     chart: serde_json::Value,
     track_focus: usize,
-    event_focus: usize,
 }
 
 impl EditorDocument {
@@ -107,17 +107,17 @@ impl EditorDocument {
         if let Some(current) = &mut self.history.current {
             if current.chart == chart {
                 current.track_focus = self.track_focus;
-                current.event_focus = self.event_focus;
                 return;
             }
         }
         let snapshot = EditorSnapshot {
             chart,
             track_focus: self.track_focus,
-            event_focus: self.event_focus,
         };
         if let Some(previous) = self.history.current.replace(snapshot) {
             self.selection = None;
+            self.selection_notes = None;
+            self.sheet_selection_drag = None;
             self.selection_drag = false;
             self.selection_move = None;
             self.history.undo.push(previous);
@@ -142,11 +142,12 @@ impl EditorDocument {
         let current = self.history.current.as_ref().unwrap();
         self.chart = serde_json::from_value(current.chart.clone()).expect("history chart deserializes");
         self.track_focus = current.track_focus.min(self.chart.tracks.len().saturating_sub(1));
-        self.event_focus = current.event_focus;
         self.dirty = self.history.saved.as_ref() != Some(&current.chart);
         self.tab_resize = None;
         self.tab_fret_string = None;
         self.selection = None;
+        self.selection_notes = None;
+        self.sheet_selection_drag = None;
         self.selection_drag = false;
         self.bulk_edit = None;
         self.selection_move = None;
@@ -505,20 +506,53 @@ fn editor_source_event(track: &ChartTrack, source: EventSource) -> Option<&Chart
     }
 }
 
-/// Select an event at the shared tick, including stacked notes.
-///
-/// AI_CODE
-fn focused_event_source(document: &EditorDocument) -> Option<EventSource> {
-    let track = document.chart.tracks.get(document.track_focus)?;
-    let layout = layout_track(&document.chart, track);
-    let events = layout
-        .symbols
-        .iter()
-        .filter(|symbol| symbol.start == document.current_tick)
-        .collect::<Vec<_>>();
-    events
-        .get(document.event_focus % events.len().max(1))
-        .map(|symbol| symbol.source)
+/// Resolve the single selected note for per-note editors. AI_CODE
+fn single_selected_source(document: &EditorDocument) -> Result<EventSource, String> {
+    match bulk::selected_sources(document).as_slice() {
+        [source] => Ok(*source),
+        [] => Err("Select one note first".into()),
+        _ => Err("Select only one note; use Bulk Edit for multiple notes".into()),
+    }
+}
+
+/// Cycle the actual note selection through notes at the shared cursor. AI_CODE
+fn select_next_note_at_cursor(document: &mut EditorDocument) {
+    let Some(track) = document.chart.tracks.get(document.track_focus) else { return };
+    let mut sources = Vec::new();
+    for symbol in layout_track(&document.chart, track).symbols {
+        if symbol.start == document.current_tick
+            && !matches!(symbol.kind, NotationSymbolKind::Rest)
+            && !sources.contains(&symbol.source)
+        {
+            sources.push(symbol.source);
+        }
+    }
+    if sources.is_empty() {
+        document.status = "No notes at the current position".into();
+        return;
+    }
+    let selected = bulk::selected_sources(document);
+    let next = match selected.as_slice() {
+        [source] => sources.iter().position(|candidate| candidate == source)
+            .map_or(0, |index| (index + 1) % sources.len()),
+        _ => 0,
+    };
+    let source = sources[next];
+    let Some(event) = editor_source_event(track, source) else { return };
+    let tick = event.start;
+    document.selection = Some(bulk::TabSelection { track: document.track_focus, anchor: tick, end: tick });
+    document.selection_notes = Some(vec![source]);
+    document.sheet_selection_drag = None;
+    document.selection_drag = false;
+    document.playback.playing = false;
+    document.status = "1 note selected".into();
+}
+
+/// Open Note Details only for a single note from the shared selection. AI_CODE
+fn open_selected_note_details(document: &mut EditorDocument) {
+    let result = single_selected_source(document)
+        .and_then(|source| inspector::open(document, EditorTextTarget::ScoreDetails(source)));
+    if let Err(error) = result { document.status = error; }
 }
 
 /// Remove a selected event and any relationships that refer to its ID.
@@ -560,7 +594,6 @@ fn remove_editor_event(document: &mut EditorDocument, source: EventSource) -> bo
             .slurs
             .retain(|relation| relation.from != id && relation.to != id);
     }
-    document.event_focus = 0;
     document.dirty = true;
     true
 }
@@ -1026,6 +1059,7 @@ fn score_section_keyboard_controls_open_and_commit() {
     let mut document = new_chart_document();
     document.chart.tracks.push(new_track(InstrumentKind::Strings));
     assert!(sheet_edit_pitch(&mut document, 0, 61, &SheetTools::default()));
+    select_next_note_at_cursor(&mut document);
     let mut app = App::new();
     app.add_message::<KeyboardInput>()
         .insert_resource(ButtonInput::<KeyCode>::default())
@@ -1839,6 +1873,8 @@ fn new_chart_document() -> EditorDocument {
     EditorDocument {
     reference_page: 0,
     selection: None,
+        selection_notes: None,
+        sheet_selection_drag: None,
         selection_mode: false,
         selection_drag: false,
         selection_move: None,
@@ -1868,7 +1904,6 @@ fn new_chart_document() -> EditorDocument {
         track_focus: 0,
         current_tick: 0,
         view_mode: EditorViewMode::Sheet,
-        event_focus: 0,
         event_text_cursor: None,
         text_entry: None,
         inspector: None,
@@ -1912,7 +1947,6 @@ fn remove_focused_track(document: &mut EditorDocument) -> bool {
     document.track_focus = document
         .track_focus
         .min(document.chart.tracks.len().saturating_sub(1));
-    document.event_focus = 0;
     document.dirty = true;
     true
 }
@@ -1994,6 +2028,8 @@ fn load_chart_document(path: &Path) -> Result<EditorDocument, String> {
     Ok(EditorDocument {
         reference_page: 0,
         selection: None,
+        selection_notes: None,
+        sheet_selection_drag: None,
         selection_mode: false,
         selection_drag: false,
         selection_move: None,
@@ -2006,7 +2042,6 @@ fn load_chart_document(path: &Path) -> Result<EditorDocument, String> {
         track_focus: 0,
         current_tick: 0,
         view_mode: EditorViewMode::Sheet,
-        event_focus: 0,
         event_text_cursor: None,
         text_entry: None,
         inspector: None,
@@ -2359,12 +2394,13 @@ pub(crate) fn snap_editor_tick(document: &EditorDocument, tick: u32) -> u32 {
 /// AI_CODE
 fn cycle_editor_track(document: &mut EditorDocument, delta: i32) {
     document.selection = None;
+    document.selection_notes = None;
+    document.sheet_selection_drag = None;
     document.selection_drag = false;
     let count = document.chart.tracks.len();
     if count > 0 {
         document.track_focus =
             (document.track_focus as i64 + i64::from(delta)).rem_euclid(count as i64) as usize;
-        document.event_focus = 0;
     }
 }
 
@@ -2678,13 +2714,7 @@ pub(crate) fn sheet_toolbar_input(
             if let Err(error) = bulk::open(&mut document) { document.status = error; }
         }
         SheetToolAction::NoteDetails => {
-            if let Some(source) = focused_event_source(&document) {
-                if let Err(error) = inspector::open(&mut document, EditorTextTarget::ScoreDetails(source)) {
-                    document.status = error;
-                }
-            } else {
-                document.status = "No event selected at this position".into();
-            }
+            open_selected_note_details(&mut document);
         }
         SheetToolAction::PlayPause => document.toggle_preview(),
         SheetToolAction::StopPreview => document.stop_preview(),
@@ -2747,6 +2777,8 @@ pub(crate) fn sheet_toolbar_input(
             tools.slur_anchor = None;
             document.selection_mode = false;
             document.selection = None;
+            document.selection_notes = None;
+            document.sheet_selection_drag = None;
             document.selection_drag = false;
             document.tab_resize = None;
             document.tab_fret_string = None;
@@ -2979,15 +3011,17 @@ fn editor_toolbar_cycles_duration_and_notehead() {
     }
 }
 
-/// Note Details opens the focused event in both views and respects modal editors. AI_CODE
+/// Note Details uses only the shared selection in both views and respects modal editors. AI_CODE
 #[test]
-fn editor_note_details_button_opens_focused_event() {
+fn editor_note_details_button_uses_selected_note() {
     let mut document = new_chart_document();
     ensure_editor_has_track(&mut document);
     assert!(sheet_edit_pitch(&mut document, 0, 40, &SheetTools::default()));
     assert!(sheet_edit_pitch(&mut document, 0, 43, &SheetTools::default()));
-    document.event_focus = 1;
-    let selected = focused_event_source(&document).unwrap();
+    let selected = EventSource::Track(1);
+    document.current_tick = 960;
+    document.selection = Some(bulk::TabSelection { track: 0, anchor: 0, end: 0 });
+    document.selection_notes = Some(vec![selected]);
     let mut app = App::new();
     app.insert_resource(document)
         .insert_resource(SheetTools::default())
@@ -3006,12 +3040,68 @@ fn editor_note_details_button_opens_focused_event() {
         app.world_mut().resource_mut::<EditorDocument>().inspector = None;
     }
     let mut document = app.world_mut().resource_mut::<EditorDocument>();
-    document.current_tick = 960;
+    document.selection = None;
+    document.selection_notes = None;
     drop(document);
     app.world_mut().trigger(Activate { entity: button });
     let document = app.world().resource::<EditorDocument>();
     assert!(document.inspector.is_none());
-    assert!(document.status.contains("No event selected"));
+    assert!(document.status.contains("Select one note"));
+    let mut document = app.world_mut().resource_mut::<EditorDocument>();
+    document.selection = Some(bulk::TabSelection { track: 0, anchor: 0, end: 0 });
+    drop(document);
+    app.world_mut().trigger(Activate { entity: button });
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_none());
+    assert!(document.status.contains("Select only one note"));
+}
+
+/// Keyboard note actions cannot act on an unselected cursor event. AI_CODE
+#[test]
+fn keyboard_note_actions_require_shared_selection() {
+    let mut document = new_chart_document();
+    document.chart.tracks.push(new_track(InstrumentKind::Voice));
+    document.chart.tracks[0].notes = serde_json::from_str(r#"[
+        {"start":0,"length":4,"note":60},
+        {"start":0,"length":4,"note":64}
+    ]"#).unwrap();
+    let mut app = App::new();
+    app.add_message::<KeyboardInput>()
+        .insert_resource(ButtonInput::<KeyCode>::default())
+        .insert_resource(document)
+        .insert_resource(EditorLibraries { tunings: Vec::new(), kits: Vec::new() })
+        .add_systems(Update, editor_tracks_input);
+    for key in [KeyCode::KeyE, KeyCode::Delete] {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(key);
+        app.update();
+        let document = app.world().resource::<EditorDocument>();
+        assert!(document.text_entry.is_none());
+        assert_eq!(document.chart.tracks[0].notes.len(), 2);
+        assert!(document.status.contains("select") || document.status.contains("Select"));
+    }
+    app.world_mut().resource_mut::<EditorDocument>().selection =
+        Some(bulk::TabSelection { track: 0, anchor: 0, end: 0 });
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyE);
+    }
+    app.update();
+    let document = app.world().resource::<EditorDocument>();
+    assert!(document.inspector.is_none());
+    assert!(document.status.contains("Select only one note"));
+    app.world_mut().resource_mut::<EditorDocument>().selection_notes = Some(vec![EventSource::Track(1)]);
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyP);
+    }
+    app.update();
+    assert!(matches!(app.world().resource::<EditorDocument>().inspector.as_ref().map(|menu| menu.target),
+        Some(EditorTextTarget::ScoreDetails(EventSource::Track(1)))));
 }
 
 /// Both score views show Note Details next to Bulk Edit and hide it in modal menus. AI_CODE
@@ -3361,6 +3451,7 @@ fn editor_event_controls_preserve_focus_and_relations() {
         .press(KeyCode::KeyO);
     app.update();
     assert_eq!(app.world().resource::<EditorDocument>().current_tick, 120);
+    select_next_note_at_cursor(&mut app.world_mut().resource_mut::<EditorDocument>());
     {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.clear();
@@ -3829,20 +3920,15 @@ pub(crate) fn editor_tracks_input(
             Some(EditorTextTarget::ScoreNavigation)
         } else if keyboard.just_pressed(KeyCode::KeyL) {
             Some(EditorTextTarget::ScoreRelationships)
-        } else if keyboard.just_pressed(KeyCode::KeyE) || keyboard.just_pressed(KeyCode::KeyP) {
-            focused_event_source(&document).map(EditorTextTarget::ScoreDetails)
         } else {
             None
         };
+        if keyboard.just_pressed(KeyCode::KeyE) || keyboard.just_pressed(KeyCode::KeyP) {
+            open_selected_note_details(&mut document);
+            return;
+        }
         if let Some(target) = target {
-            let result = if matches!(target, EditorTextTarget::ScoreNotation(_)
-                | EditorTextTarget::ScorePerformance(_)
-                | EditorTextTarget::ScoreDetails(_)) {
-                inspector::open(&mut document, target)
-            } else {
-                begin_score_section_edit(&mut document, target)
-            };
-            if let Err(error) = result {
+            if let Err(error) = begin_score_section_edit(&mut document, target) {
                 document.status = error;
             }
             return;
@@ -3855,8 +3941,10 @@ pub(crate) fn editor_tracks_input(
         bulk::extend_selection(&mut document, if keyboard.just_pressed(KeyCode::ArrowLeft) { -1 } else { 1 });
         return;
     }
-    if keyboard.just_pressed(KeyCode::Escape) && (document.selection.is_some() || document.selection_mode) {
+    if keyboard.just_pressed(KeyCode::Escape) && (document.selection.is_some() || document.selection_mode || document.sheet_selection_drag.is_some()) {
         document.selection = None;
+        document.selection_notes = None;
+        document.sheet_selection_drag = None;
         document.selection_mode = false;
         document.selection_drag = false;
         return;
@@ -3877,6 +3965,7 @@ pub(crate) fn editor_tracks_input(
         cycle_editor_track(&mut document, 1);
     }
     if keyboard.just_pressed(KeyCode::KeyV) {
+        document.sheet_selection_drag = None;
         document.view_mode = match document.view_mode {
             EditorViewMode::Sheet => EditorViewMode::Tab,
             EditorViewMode::Tab => EditorViewMode::Sheet,
@@ -4027,12 +4116,10 @@ pub(crate) fn editor_tracks_input(
     if keyboard.just_pressed(KeyCode::ArrowLeft) {
         document.current_tick =
             snap_editor_tick(&document, document.current_tick.saturating_sub(step));
-        document.event_focus = 0;
     }
     if keyboard.just_pressed(KeyCode::ArrowRight) {
         document.current_tick =
             snap_editor_tick(&document, document.current_tick.saturating_add(step));
-        document.event_focus = 0;
     }
     if let Some(track) = document.chart.tracks.get(document.track_focus) {
         let target = if keyboard.just_pressed(KeyCode::KeyU) {
@@ -4050,23 +4137,28 @@ pub(crate) fn editor_tracks_input(
         };
         if let Some(tick) = target {
             document.current_tick = tick;
-            document.event_focus = 0;
         }
     }
     if keyboard.just_pressed(KeyCode::KeyJ) {
-        document.event_focus = document.event_focus.saturating_add(1);
+        select_next_note_at_cursor(&mut document);
     }
-    if keyboard.just_pressed(KeyCode::KeyE)
-        && let Some(source) = focused_event_source(&document)
-        && let Some(track) = document.chart.tracks.get(document.track_focus)
-        && let Some(event) = editor_source_event(track, source)
-        && let Ok(buffer) = serde_json::to_string(event)
-    {
-        document.event_text_cursor = Some(buffer.len());
-        document.text_entry = Some(EditorTextEntry {
-            target: EditorTextTarget::ScoreEvent(source),
-            buffer,
+    if keyboard.just_pressed(KeyCode::KeyE) {
+        let result = single_selected_source(&document).and_then(|source| {
+            let track = document.chart.tracks.get(document.track_focus).ok_or("No focused track")?;
+            let event = editor_source_event(track, source).ok_or("No selected note")?;
+            let buffer = serde_json::to_string(event).map_err(|error| error.to_string())?;
+            Ok((source, buffer))
         });
+        match result {
+            Ok((source, buffer)) => {
+                document.event_text_cursor = Some(buffer.len());
+                document.text_entry = Some(EditorTextEntry {
+                    target: EditorTextTarget::ScoreEvent(source),
+                    buffer,
+                });
+            }
+            Err(error) => document.status = error,
+        }
     }
     if keyboard.just_pressed(KeyCode::KeyI)
         && let Some(track) = document.chart.tracks.get(document.track_focus)
@@ -4091,14 +4183,8 @@ pub(crate) fn editor_tracks_input(
         });
     }
     if keyboard.just_pressed(KeyCode::Delete) {
-        if bulk::delete_selected(&mut document) {
-            return;
-        }
-        if let Some(source) = focused_event_source(&document)
-            && remove_editor_event(&mut document, source)
-        {
-            document.status = "Event removed".into();
-        }
+        if !bulk::delete_selected(&mut document) { document.status = "No notes selected".into(); }
+        return;
     }
     if keyboard.just_pressed(KeyCode::KeyN) {
         document
@@ -4106,7 +4192,6 @@ pub(crate) fn editor_tracks_input(
             .tracks
             .push(new_track(InstrumentKind::Strings));
         document.track_focus = document.chart.tracks.len() - 1;
-        document.event_focus = 0;
         document.dirty = true;
     }
     if keyboard.just_pressed(KeyCode::KeyX) && track_count > 1 {
@@ -4123,7 +4208,6 @@ pub(crate) fn editor_tracks_input(
             let name = track.name.clone();
             *track = new_track(next_kind);
             track.name = name;
-            document.event_focus = 0;
             document.dirty = true;
         }
     }
@@ -4195,9 +4279,8 @@ fn focused_track_preview(document: &EditorDocument) -> String {
         .filter(|event| event.start >= document.current_tick && event.start < end)
         .collect::<Vec<_>>();
     let count = events.len();
-    let selected = focused_event_source(document);
-    let first = selected
-        .and_then(|source| events.iter().position(|event| event.source == source))
+    let selected = bulk::selected_sources(document);
+    let first = events.iter().position(|event| selected.contains(&event.source))
         .unwrap_or(0)
         .saturating_sub(7);
     let mut lines = events
@@ -4246,7 +4329,7 @@ fn focused_track_preview(document: &EditorDocument) -> String {
             } else {
                 String::new()
             };
-            let marker = if Some(event.source) == selected {
+            let marker = if selected.contains(&event.source) {
                 ">"
             } else {
                 " "

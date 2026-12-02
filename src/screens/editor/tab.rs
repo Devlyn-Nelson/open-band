@@ -763,7 +763,7 @@ pub(crate) fn tab_view_system(
         }
     }
     let selected = super::bulk::selected_sources(&document);
-    if let Some(selection) = document.selection.filter(|selection| selection.track == document.track_focus) {
+    if let Some(selection) = document.selection.filter(|selection| selection.track == document.track_focus && document.selection_notes.is_none()) {
         let start = selection.anchor.min(selection.end).max(view_start);
         let end = selection.anchor.max(selection.end).min(view_start.saturating_add(span).saturating_sub(1));
         if start <= end {
@@ -1082,7 +1082,6 @@ pub(crate) fn tab_view_system(
             super::sheet_edit_percussion_piece_at_tick(&mut document, snapped, lane, &tools, index);
         } else if track.kind == InstrumentKind::Voice {
             document.current_tick = snapped;
-            document.event_focus = 0;
         } else if tools.notehead == Notehead::Unpitched {
             tab_place_string(&mut document, &tools, snapped, lane, 0);
         } else {

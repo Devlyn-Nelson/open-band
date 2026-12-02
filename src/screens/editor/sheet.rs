@@ -726,6 +726,80 @@ impl SheetViewport {
     }
 }
 
+/// An additive right-button marquee in sheet coordinates. AI_CODE
+pub(super) struct SheetSelectionDrag {
+    anchor: Vec2,
+    current: Vec2,
+    previous: Vec<EventSource>,
+    clicked: Option<EventSource>,
+}
+
+/// Update an additive notehead marquee without turning its bounding range into a full selection. AI_CODE
+fn sheet_right_selection_input(
+    document: &mut EditorDocument,
+    viewport: SheetViewport,
+    position: Option<Vec2>,
+    bounds: (f32, f32),
+    noteheads: &[(EventSource, Vec2)],
+    mouse: &ButtonInput<MouseButton>,
+) -> bool {
+    if document.sheet_selection_drag.is_none() {
+        let Some(position) = position else { return false };
+        if !mouse.just_pressed(MouseButton::Right)
+            || document.selection_drag || document.selection_move.is_some()
+            || position.y < bounds.0 || position.y > bounds.1
+            || viewport.tick_at(position.x).is_none()
+        {
+            return false;
+        }
+        document.sheet_selection_drag = Some(SheetSelectionDrag {
+            anchor: position,
+            current: position,
+            previous: super::bulk::selected_sources(document),
+            clicked: sheet_note_hit(position, noteheads).map(|(source, _)| source),
+        });
+        document.playback.playing = false;
+        document.tab_resize = None;
+    }
+
+    let Some(mut drag) = document.sheet_selection_drag.take() else { return false };
+    if let Some(position) = position {
+        drag.current = position;
+        let mut selected = drag.previous.clone();
+        if let Some(source) = drag.clicked && !selected.contains(&source) {
+            selected.push(source);
+        }
+        if drag.anchor.distance_squared(drag.current) > 36.0 {
+            let min = drag.anchor.min(drag.current);
+            let max = drag.anchor.max(drag.current);
+            for (source, center) in noteheads {
+                if center.x >= min.x && center.x <= max.x
+                    && center.y >= min.y && center.y <= max.y
+                    && !selected.contains(source)
+                {
+                    selected.push(*source);
+                }
+            }
+        }
+        let track = &document.chart.tracks[document.track_focus];
+        let mut ticks = selected.iter().filter_map(|source| editor_source_event(track, *source).map(|event| event.start));
+        if let Some(first) = ticks.next() {
+            let (start, end) = ticks.fold((first, first), |(start, end), tick| (start.min(tick), end.max(tick)));
+            document.selection = Some(super::bulk::TabSelection { track: document.track_focus, anchor: start, end });
+            document.selection_notes = Some(selected);
+        } else {
+            document.selection = None;
+            document.selection_notes = None;
+        }
+    }
+    if mouse.just_released(MouseButton::Right) || !mouse.pressed(MouseButton::Right) {
+        document.status = format!("{} notes selected", super::bulk::selected_sources(document).len());
+    } else {
+        document.sheet_selection_drag = Some(drag);
+    }
+    true
+}
+
 /// Route sheet range gestures before pitch editing while preserving Shift's accidental shortcut. AI_CODE
 fn sheet_selection_input(
     document: &mut EditorDocument,
@@ -1038,7 +1112,6 @@ fn scroll_sheet_cursor(document: &mut EditorDocument, wheel_y: f32) {
         document.current_tick.saturating_add(step)
     };
     document.current_tick = snap_editor_tick(document, tick);
-    document.event_focus = 0;
 }
 
 /// Render and edit the focused track in a width-responsive sheet viewport.
@@ -1076,7 +1149,9 @@ pub(crate) fn sheet_view_system(
         return;
     }
     for event in wheel.read() {
-        scroll_sheet_cursor(&mut document, event.y);
+        if document.sheet_selection_drag.is_none() {
+            scroll_sheet_cursor(&mut document, event.y);
+        }
     }
     let Ok(window) = windows.single() else {
         clear_engraving_labels(&mut commands, &mut labels);
@@ -1785,7 +1860,7 @@ pub(crate) fn sheet_view_system(
         .fold(staff_base_y(staff_count) - EDIT_HEIGHT, f32::min);
     let selection_top = noteheads.iter().map(|(_, position)| position.y + 20.0)
         .fold(STAFF_Y + EDIT_HEIGHT, f32::max);
-    if let Some(selection) = document.selection.filter(|selection| selection.track == document.track_focus) {
+    if let Some(selection) = document.selection.filter(|selection| selection.track == document.track_focus && document.selection_notes.is_none()) {
         let start = selection.anchor.min(selection.end);
         let end = selection.anchor.max(selection.end);
         if end >= viewport.start && start < viewport.start.saturating_add(viewport.span) {
@@ -1814,8 +1889,27 @@ pub(crate) fn sheet_view_system(
             gizmos.circle_2d(Vec2::new(x, position.y), 10.0, Color::srgb(0.35, 0.9, 0.95));
         }
     }
-    if let Some(cursor) = window.cursor_position() {
-        let position = Vec2::new(cursor.x - width / 2.0, window.height() / 2.0 - cursor.y);
+    if let Some(drag) = &document.sheet_selection_drag
+        && drag.anchor.distance_squared(drag.current) > 36.0
+    {
+        gizmos.rect_2d(
+            (drag.anchor + drag.current) / 2.0,
+            (drag.current - drag.anchor).abs(),
+            Color::srgb(0.95, 0.73, 0.22),
+        );
+    }
+    let cursor = window.cursor_position().map(|cursor| {
+        Vec2::new(cursor.x - width / 2.0, window.height() / 2.0 - cursor.y)
+    });
+    let over_reference = cursor.is_some_and(|position| position.y >= reference_bottom - 6.0
+        && position.y <= reference_top + 18.0 && document.chart.tracks.len() > 1);
+    if (!over_reference || document.sheet_selection_drag.is_some())
+        && sheet_right_selection_input(&mut document, viewport, cursor,
+            (selection_bottom, selection_top), &noteheads, &mouse)
+    {
+        return;
+    }
+    if let Some(position) = cursor {
         if tools.slide {
             if keyboard.just_pressed(KeyCode::Escape) {
                 tools.slide = false;
@@ -1828,8 +1922,7 @@ pub(crate) fn sheet_view_system(
             }
             return;
         }
-        if position.y >= reference_bottom - 6.0 && position.y <= reference_top + 18.0
-            && document.chart.tracks.len() > 1 && document.selection_move.is_none() && !document.selection_drag
+        if over_reference && document.selection_move.is_none() && !document.selection_drag
         { return; }
         if sheet_selection_input(&mut document, viewport, position,
             (selection_bottom, selection_top), settings.sheet_beat_divisions, &keyboard, &mouse)
@@ -2189,6 +2282,112 @@ mod tests {
         }
     }
 
+    /// Right-clicks add individual noteheads, including one member of a chord. AI_CODE
+    #[test]
+    fn sheet_right_click_adds_individual_notes_without_selecting_gaps() {
+        let mut document = super::super::new_chart_document();
+        document.chart.tracks.push(super::super::new_track(InstrumentKind::Voice));
+        document.chart.tracks[0].notes = serde_json::from_str(r#"[
+            {"start":0,"length":4,"note":60},
+            {"start":0,"length":4,"note":64},
+            {"start":960,"length":4,"note":62},
+            {"start":1920,"length":4,"note":65}
+        ]"#).unwrap();
+        let before = serde_json::to_value(&document.chart).unwrap();
+        let viewport = SheetViewport { left: -100.0, right: 100.0, start: 0, span: 2880 };
+        let heads = [
+            (EventSource::Track(0), Vec2::new(-80.0, -90.0)),
+            (EventSource::Track(1), Vec2::new(-80.0, -60.0)),
+            (EventSource::Track(2), Vec2::new(0.0, -90.0)),
+            (EventSource::Track(3), Vec2::new(80.0, -90.0)),
+        ];
+        let mut mouse = ButtonInput::default();
+        for (position, expected) in [(heads[0].1, vec![heads[0].0]),
+            (heads[3].1, vec![heads[0].0, heads[3].0]),
+            (heads[1].1, vec![heads[0].0, heads[1].0, heads[3].0]),
+            (heads[1].1, vec![heads[0].0, heads[1].0, heads[3].0])] {
+            mouse.press(MouseButton::Right);
+            assert!(sheet_right_selection_input(&mut document, viewport, Some(position), (-200.0, 0.0), &heads, &mouse));
+            mouse.clear();
+            mouse.release(MouseButton::Right);
+            assert!(sheet_right_selection_input(&mut document, viewport, Some(position), (-200.0, 0.0), &heads, &mouse));
+            assert_eq!(super::super::bulk::selected_sources(&document), expected);
+            mouse.clear();
+        }
+        assert_eq!(document.selection.unwrap().end, 1920);
+        assert_eq!(serde_json::to_value(&document.chart).unwrap(), before);
+        assert!(super::super::bulk::delete_selected(&mut document));
+        assert_eq!(document.chart.tracks[0].notes.len(), 1);
+        assert_eq!(document.chart.tracks[0].notes[0].note(), Some(62));
+    }
+
+    /// A right-clicked note, not the note at the playhead, opens from the toolbar. AI_CODE
+    #[test]
+    fn right_clicked_note_opens_note_details() {
+        let mut document = super::super::new_chart_document();
+        document.chart.tracks.push(super::super::new_track(InstrumentKind::Voice));
+        document.chart.tracks[0].notes = serde_json::from_str(r#"[
+            {"start":0,"length":4,"note":60},
+            {"start":960,"length":4,"note":64}
+        ]"#).unwrap();
+        let viewport = SheetViewport { left: -100.0, right: 100.0, start: 0, span: 2880 };
+        let heads = [(EventSource::Track(1), Vec2::new(0.0, -90.0))];
+        let mut mouse = ButtonInput::default();
+        mouse.press(MouseButton::Right);
+        sheet_right_selection_input(&mut document, viewport, Some(heads[0].1), (-200.0, 0.0), &heads, &mouse);
+        mouse.clear();
+        mouse.release(MouseButton::Right);
+        sheet_right_selection_input(&mut document, viewport, Some(heads[0].1), (-200.0, 0.0), &heads, &mouse);
+
+        let mut app = App::new();
+        app.insert_resource(document)
+            .insert_resource(SheetTools::default())
+            .insert_resource(PersistentSettings::default())
+            .add_observer(sheet_toolbar_input);
+        let button = app.world_mut().spawn(SheetToolAction::NoteDetails).id();
+        app.world_mut().trigger(Activate { entity: button });
+        let document = app.world().resource::<EditorDocument>();
+        assert_eq!(document.current_tick, 0);
+        assert!(matches!(document.inspector.as_ref().map(|menu| menu.target),
+            Some(EditorTextTarget::ScoreDetails(EventSource::Track(1)))));
+    }
+
+    /// A right-button marquee adds only enclosed heads and recomputes when dragged back. AI_CODE
+    #[test]
+    fn sheet_right_drag_adds_notes_in_rectangle() {
+        let mut document = super::super::new_chart_document();
+        document.chart.tracks.push(super::super::new_track(InstrumentKind::Voice));
+        document.chart.tracks[0].notes = serde_json::from_str(r#"[
+            {"start":0,"length":4,"note":60},
+            {"start":960,"length":4,"note":62},
+            {"start":1920,"length":4,"note":64}
+        ]"#).unwrap();
+        let viewport = SheetViewport { left: -100.0, right: 100.0, start: 0, span: 2880 };
+        let heads = [
+            (EventSource::Track(0), Vec2::new(-80.0, -90.0)),
+            (EventSource::Track(1), Vec2::new(0.0, -90.0)),
+            (EventSource::Track(2), Vec2::new(80.0, -90.0)),
+        ];
+        let mut mouse = ButtonInput::default();
+        mouse.press(MouseButton::Right);
+        sheet_right_selection_input(&mut document, viewport, Some(heads[2].1), (-200.0, 0.0), &heads, &mouse);
+        mouse.clear();
+        mouse.release(MouseButton::Right);
+        sheet_right_selection_input(&mut document, viewport, Some(heads[2].1), (-200.0, 0.0), &heads, &mouse);
+        mouse.clear();
+        mouse.press(MouseButton::Right);
+        sheet_right_selection_input(&mut document, viewport, Some(Vec2::new(20.0, -110.0)), (-200.0, 0.0), &heads, &mouse);
+        mouse.clear();
+        sheet_right_selection_input(&mut document, viewport, Some(Vec2::new(-90.0, -70.0)), (-200.0, 0.0), &heads, &mouse);
+        assert_eq!(super::super::bulk::selected_sources(&document), vec![heads[0].0, heads[1].0, heads[2].0]);
+        sheet_right_selection_input(&mut document, viewport, Some(Vec2::new(10.0, -100.0)), (-200.0, 0.0), &heads, &mouse);
+        assert_eq!(super::super::bulk::selected_sources(&document), vec![heads[2].0]);
+        mouse.release(MouseButton::Right);
+        sheet_right_selection_input(&mut document, viewport, Some(Vec2::new(-90.0, -70.0)), (-200.0, 0.0), &heads, &mouse);
+        assert_eq!(super::super::bulk::selected_sources(&document), vec![heads[0].0, heads[1].0, heads[2].0]);
+        assert!(document.sheet_selection_drag.is_none());
+    }
+
     /// Horizontal sheet gestures snap range endpoints and clamp releases outside the viewport. AI_CODE
     #[test]
     fn sheet_bulk_selection_drag_and_modifier_routing() {
@@ -2263,10 +2462,8 @@ mod tests {
         let mut document = super::super::new_chart_document();
         document.dirty = false;
         document.current_tick = 960;
-        document.event_focus = 3;
         scroll_sheet_cursor(&mut document, 1.0);
         assert_eq!(document.current_tick, 0);
-        assert_eq!(document.event_focus, 0);
         scroll_sheet_cursor(&mut document, 1.0);
         assert_eq!(document.current_tick, 0);
         scroll_sheet_cursor(&mut document, -1.0);

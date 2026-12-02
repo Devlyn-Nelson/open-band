@@ -123,6 +123,7 @@ pub(super) fn open(document: &mut EditorDocument, target: EditorTextTarget) -> R
     document.event_text_cursor = None;
     document.tab_fret_string = None;
     document.tab_resize = None;
+    document.sheet_selection_drag = None;
     document.inspector = Some(EventInspector {
         target,
         draft,
@@ -1111,6 +1112,7 @@ fn note_menu_keyboard_applies_dynamic_and_cancels_draft() {
         61,
         &SheetTools::default()
     ));
+    select_next_note_at_cursor(&mut document);
     document.dirty = false;
     let mut app = App::new();
     app.add_message::<KeyboardInput>()

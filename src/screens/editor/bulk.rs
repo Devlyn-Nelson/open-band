@@ -109,6 +109,7 @@ impl EditorClipboard {
             .map_err(|error| error.to_string())?;
         candidate.track_focus = document.track_focus;
         candidate.selection = Some(selection);
+        candidate.selection_notes = document.selection_notes.clone();
         delete_selected(&mut candidate);
         let track = &mut candidate.chart.tracks[document.track_focus];
         track.notes.extend(notes);
@@ -116,6 +117,8 @@ impl EditorClipboard {
         track.slurs.extend(slurs);
         document.chart = candidate.chart;
         document.selection = None;
+        document.selection_notes = None;
+        document.sheet_selection_drag = None;
         document.selection_drag = false;
         document.tab_resize = None;
         document.dirty = true;
@@ -171,6 +174,59 @@ fn bulk_clipboard_replaces_and_remaps_as_one_undo_step() {
     assert!(!document.dirty);
     document.restore_history(true);
     assert_eq!(serde_json::to_value(&document.chart).unwrap(), after);
+}
+
+/// Sparse selections copy and replace only selected notes, leaving notes in the gap untouched. AI_CODE
+#[test]
+fn bulk_clipboard_preserves_unselected_notes_inside_sparse_destination() {
+    let mut document = new_chart_document();
+    let mut track = new_track(InstrumentKind::Voice);
+    track.notes = serde_json::from_str(r#"[
+        {"id":"a","start":0,"length":4,"note":60},
+        {"id":"gap-source","start":960,"length":4,"note":62},
+        {"id":"b","start":1920,"length":4,"note":64},
+        {"id":"dest-a","start":3840,"length":4,"note":65},
+        {"id":"gap-dest","start":4800,"length":4,"note":67},
+        {"id":"dest-b","start":5760,"length":4,"note":69}
+    ]"#).unwrap();
+    document.chart.tracks.push(track);
+    document.selection = Some(TabSelection { track: 0, anchor: 0, end: 1920 });
+    document.selection_notes = Some(vec![EventSource::Track(0), EventSource::Track(2)]);
+    let mut clipboard = EditorClipboard::default();
+    clipboard.copy(&mut document).unwrap();
+    assert_eq!(clipboard.contents.as_ref().unwrap().notes.len(), 2);
+    document.selection = Some(TabSelection { track: 0, anchor: 3840, end: 5760 });
+    document.selection_notes = Some(vec![EventSource::Track(3), EventSource::Track(5)]);
+    clipboard.paste(&mut document).unwrap();
+    let notes = &document.chart.tracks[0].notes;
+    assert!(notes.iter().any(|note| note.id.as_deref() == Some("gap-dest")));
+    assert!(!notes.iter().any(|note| matches!(note.id.as_deref(), Some("dest-a" | "dest-b"))));
+    assert_eq!(notes.len(), 6);
+    assert_eq!(notes.iter().filter(|note| note.id.as_deref().is_some_and(|id| id.starts_with("paste-event-"))).count(), 2);
+    assert!(document.selection_notes.is_none());
+}
+
+/// Sparse bulk edits and moves preserve notes between the selected endpoints. AI_CODE
+#[test]
+fn bulk_sparse_edit_and_move_skip_unselected_notes() {
+    let mut document = new_chart_document();
+    let mut track = new_track(InstrumentKind::Voice);
+    track.notes = serde_json::from_str(r#"[
+        {"start":0,"length":4,"note":60},
+        {"start":960,"length":4,"note":62},
+        {"start":1920,"length":4,"note":64}
+    ]"#).unwrap();
+    document.chart.tracks.push(track);
+    document.selection = Some(TabSelection { track: 0, anchor: 0, end: 1920 });
+    document.selection_notes = Some(vec![EventSource::Track(0), EventSource::Track(2)]);
+    let sources = selected_sources(&document);
+    apply(&mut document, &sources, &BulkEdit::Transpose(1)).unwrap();
+    assert_eq!(document.chart.tracks[0].notes.iter().map(ChartEvent::note).collect::<Vec<_>>(),
+        vec![Some(61), Some(62), Some(65)]);
+    assert!(begin_move(&mut document, 0));
+    update_move(&mut document, 3840, true);
+    assert_eq!(document.chart.tracks[0].notes.iter().map(|note| note.start).collect::<Vec<_>>(),
+        vec![3840, 960, 5760]);
 }
 
 /// Missing ranges, incompatible tracks, and overflow refuse paste without deleting destination notes. AI_CODE
@@ -519,6 +575,7 @@ pub(super) fn open(document: &mut EditorDocument) -> Result<(), String> {
     document.tab_resize = None;
     document.tab_fret_string = None;
     document.selection_drag = false;
+    document.sheet_selection_drag = None;
     document.bulk_edit = Some(BulkDraft { sources, mode: 0, string: 0, value: 0, piece: 0, repeats: 1, focus: 0 });
     document.status.clear();
     Ok(())
@@ -650,6 +707,8 @@ pub(super) fn input(
 /// Keyboard range extension uses the shared snap grid and never edits the score. AI_CODE
 pub(super) fn extend_selection(document: &mut EditorDocument, direction: i32) {
     document.playback.playing = false;
+    document.selection_notes = None;
+    document.sheet_selection_drag = None;
     let anchor = document.current_tick;
     let step = i64::from(document.snap_interval.ticks(document.chart.resolution.max(1)).max(1));
     document.current_tick = (i64::from(anchor) + i64::from(direction) * step).clamp(0, i64::from(u32::MAX)) as u32;
@@ -660,6 +719,8 @@ pub(super) fn extend_selection(document: &mut EditorDocument, direction: i32) {
 /// Begin or extend a pointer range without invoking note placement or duration resizing. AI_CODE
 pub(super) fn begin_range(document: &mut EditorDocument, tick: u32, extend: bool) {
     let track = document.track_focus;
+    document.selection_notes = None;
+    document.sheet_selection_drag = None;
     if !extend || !document.selection.is_some_and(|selection| selection.track == track) {
         document.selection = Some(TabSelection { track, anchor: tick, end: tick });
     } else if let Some(selection) = &mut document.selection { selection.end = tick; }
@@ -688,7 +749,11 @@ pub(super) fn selected_sources(document: &EditorDocument) -> Vec<EventSource> {
     let end = selection.anchor.max(selection.end);
     let mut sources = Vec::new();
     for symbol in layout_track(&document.chart, track).symbols {
-        if symbol.start >= start && symbol.start <= end
+        let included = document.selection_notes.as_ref().map_or_else(
+            || symbol.start >= start && symbol.start <= end,
+            |selected| selected.contains(&symbol.source),
+        );
+        if included
             && !matches!(symbol.kind, NotationSymbolKind::Rest)
             && !sources.contains(&symbol.source)
         {
@@ -710,6 +775,8 @@ pub(super) fn delete_selected(document: &mut EditorDocument) -> bool {
     let count = sources.into_iter().rev()
         .filter(|source| remove_editor_event(document, *source)).count();
     document.selection = None;
+    document.selection_notes = None;
+    document.sheet_selection_drag = None;
     document.selection_drag = false;
     document.status = format!("Removed {count} selected notes");
     true

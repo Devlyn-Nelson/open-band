@@ -137,18 +137,18 @@ Once a chart is open, its track list is shown:
 | `Left` / `Right` | Move the shared position by the active snap interval |
 | `V` | Toggle the document-wide sheet/tab preview mode |
 | `U` / `O` | Jump to the previous/next event on the focused track, including off-grid events |
-| `J` | Cycle among events at the current tick |
-| `E` / `I` | Edit the selected event or insert a new event as score JSON |
-| `Ctrl+E` / `Ctrl+P` | Open the selected event's combined note-details menu, with separate Notation and Performance sections |
+| `J` | Select or cycle among notes at the current tick, replacing the current selection |
+| `E` / `I` | Edit exactly one selected note or insert a new event as score JSON |
+| `Ctrl+E` / `Ctrl+P` | Open Note Details for exactly one selected note, with separate Notation and Performance sections |
 | `Ctrl+L` | Edit the focused track's ties, slurs, chord groups, and phrase spans |
 | `Ctrl+M` | Edit score navigation markers, tempo text, and expressive spans |
 | `Ctrl+Z` | Undo the last committed score edit |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo an undone score edit |
 | `Shift+Left` / `Shift+Right` | Extend a sheet/tab time-range selection by one snap step |
 | `Ctrl+B` | Open the bulk-edit draft for selected notes in sheet or tab view |
-| `Ctrl+C` | Copy all range-selected notes to the internal editor clipboard |
+| `Ctrl+C` | Copy all selected notes to the internal editor clipboard |
 | `Ctrl+V` | Replace selected notes with clipboard notes starting at the earlier selection boundary; requires a selection |
-| `Delete` | Remove all range-selected notes, or the focused event if no notes are selected, with tie/slur cleanup |
+| `Delete` | Remove all selected notes with tie/slur cleanup |
 | `N` | Add a new track (defaults to `Strings`) |
 | `X` | Remove the focused track |
 | `K` | Cycle the focused track's kind (`Strings` -> `Percussion` -> `Voice`) |
@@ -207,6 +207,11 @@ the preceding note's properties and uses the active length, dots, and triplet se
 Tie placement takes priority over endpoint resizing; turn `TIE` off to resize a
 duration by dragging its endpoint. Without a compatible predecessor, no note is placed.
 
+In sheet view, right-click a notehead to add that note to the selection, or right-drag
+a rectangle around noteheads to add multiple notes. Existing selected notes remain
+selected; other notes inside the selection's time span are not automatically selected.
+Right-clicking a chord member selects only that note. `Esc` clears the selection.
+
 In either sheet or tab view, toggle `SELECT` and drag a time range. In tab view,
 Shift-drag also selects; in sheet view use Ctrl+Shift-drag so Shift-click remains
 available for placing sharps. Sheet ranges run horizontally; tab ranges run vertically.
@@ -214,8 +219,9 @@ Both snapped endpoints are included; selection covers every note onset in that r
 on the focused track, including stacked notes and vocal phrase notes, but not rests.
 Vocal tab notes appear on one pitch-name lane, without requiring a string tuning.
 Shift-click extends the current range; `Shift+Left`/`Shift+Right` extends it using the
-shared cursor and snap interval. Selected sheet noteheads and tab badges have amber
-outlines. The selected range persists when switching between sheet and tab. `Esc` clears
+shared cursor and snap interval. Extending a sparse note selection this way selects every
+note in the resulting time range. Selected sheet noteheads and tab badges have amber
+outlines; sparse selections do not show a full-range outline. The selection persists when switching between sheet and tab. `Esc` clears
 selection before leaving the editor, and changing tracks clears the range.
 
 `BULK EDIT` or `Ctrl+B` opens a transactional field menu. Up/Down selects fields,
@@ -265,8 +271,7 @@ the system text clipboard. Dialog text editing and metadata shortcuts are unchan
 Press `Delete` to remove every note in the active selection in either view. This
 clears the range and removes ties/slurs referencing deleted notes, leaving rests and
 unselected notes untouched. The entire deletion is one undo step. Without selected
-notes, Delete retains its single-focused-event behavior; dialog and metadata Delete
-controls are unchanged.
+notes, Delete leaves the score unchanged; dialog and metadata Delete controls are unchanged.
 
 To move a selection, click inside its range without holding Shift or Ctrl and drag
 along the time axis: horizontally in sheet view or vertically in tab view. This
@@ -408,9 +413,11 @@ and place their assigned pieces regardless of the selected symbol. Drag a note's
 to the snap grid, capped before the next note on that string/lane.
 #### Score Relationships And Navigation
 
-Notation and performance use keyboard field menus. Select an event with
-`U` / `O` (previous/next event) and `J` (stacked event), then click **NOTE DETAILS**
-beside **BULK EDIT** or press `Ctrl+E` / `Ctrl+P`. `Ctrl+L` edits relationships for the focused track; `Ctrl+M` edits
+Notation and performance use keyboard field menus. Select exactly one note, for example
+by right-clicking its sheet notehead or using `U` / `O` to move to an event and `J` to
+select a note at that position. Then click **NOTE DETAILS** beside **BULK EDIT** or press
+`Ctrl+E` / `Ctrl+P`. If multiple notes are selected, clear the selection and select one,
+or use Bulk Edit. `Ctrl+L` edits relationships for the focused track; `Ctrl+M` edits
 navigation across the document. These shortcuts work in either view and in metadata mode.
 
 | Menu Key | Action |
