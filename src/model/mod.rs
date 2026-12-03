@@ -1687,6 +1687,7 @@ impl Chart {
 
     /// AI_CODE
     pub(crate) fn total_ticks(&self) -> u32 {
+        // \/ AI_CODE \/
         self.tracks
             .iter()
             .flat_map(|track| {
@@ -1695,23 +1696,39 @@ impl Chart {
                     .iter()
                     .enumerate()
                     .map(|(index, note)| {
-                        note.start + resolved_duration_ticks(&track.notes, index, self.resolution)
+                        note.start.saturating_add(resolved_duration_ticks(
+                            &track.notes,
+                            index,
+                            self.resolution,
+                        ))
                     })
-                    .chain(
-                        track
-                            .phrases
-                            .iter()
-                            .map(|phrase| phrase.start + phrase.duration_ticks),
-                    )
+                    .chain(track.phrases.iter().flat_map(|phrase| {
+                        std::iter::once(phrase.start.saturating_add(phrase.duration_ticks)).chain(
+                            phrase.notes.iter().map(|note| {
+                                note.start
+                                    .saturating_add(note.duration_ticks(self.resolution))
+                            }),
+                        )
+                    }))
                     .chain(
                         track
                             .star_power_phrases
                             .iter()
-                            .map(|phrase| phrase.start + phrase.duration_ticks),
+                            .map(|phrase| phrase.start.saturating_add(phrase.duration_ticks)),
                     )
+                    .chain(track.lyric_verses.iter().flat_map(|verse| {
+                        verse.phrases.iter().flat_map(|phrase| {
+                            std::iter::once(phrase.start.saturating_add(phrase.duration_ticks))
+                                .chain(phrase.notes.iter().map(|note| {
+                                    note.start
+                                        .saturating_add(note.duration_ticks(self.resolution))
+                                }))
+                        })
+                    }))
             })
             .max()
             .unwrap_or(0)
+        // /\ AI_CODE /\
     }
 
     /// Human-readable warnings for problems that would otherwise be silently skipped at
@@ -2059,6 +2076,9 @@ impl Chart {
                 InstrumentKind::Voice => {}
             }
         }
+        // \/ AI_CODE \/
+        warnings.extend(crate::performance::navigation_validation_errors(self));
+        // /\ AI_CODE /\
         warnings
     }
 }

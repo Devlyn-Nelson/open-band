@@ -3,23 +3,32 @@
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 
-### 1. Runtime model
+**Progress: Parts 1 and 2 complete.** The compiler lives in `src/performance/mod.rs`;
+the authored chart remains unchanged.
 
-- Add a `performance`/compiler module with runtime event types for absolute time, duration,
-  target pitch/string/fret, percussion piece/lane, vocal target, input rule, and source score
-  event ID.
-- Preserve source references so runtime hits and diagnostics can point back to score events.
-- Keep authored spelling, notation relationships, and score structure out of runtime events
-  unless they affect the compiled performance behavior.
+### 1. Runtime model — Complete
 
-### 2. Score expansion
+- [x] Add a `performance`/compiler module with runtime event types for absolute time,
+  duration, target pitch/string/fret, percussion piece/lane, vocal target, input rule, and
+  source score event ID.
+- [x] Preserve source references so runtime hits and diagnostics can point back to score
+  events.
+- [x] Keep authored spelling, notation relationships, and score structure out of runtime
+  events unless they affect compiled performance behavior.
 
-- Expand repeat bars, repeat counts, first/second endings, segno, coda, da capo, dal segno,
-  fine, and rehearsal sections into a linear runtime timeline.
-- Detect malformed or cyclic navigation and report editor validation errors instead of
-  producing an unbounded runtime sequence.
-- Resolve explicit rests, voices, chords, ties, tuplets, grace notes, and phrase spans into
-  runtime timing without changing the authored score.
+### 2. Score expansion — Complete
+
+- [x] Expand nested repeats and repeat counts, numbered endings, segno, coda, da capo, dal
+  segno, fine, and rehearsal marks into a linear runtime timeline.
+- [x] Detect malformed navigation, reject ambiguous navigation structures, and cap
+  expansion work; surface errors through chart validation and refuse to compile a partial
+  performance.
+- [x] Resolve rests as gaps, retain simultaneous voices and chord groups, merge explicit
+  and legacy tie chains, time tuplets, schedule grace notes, and expand vocal/Star Power
+  phrase spans without changing the authored score.
+
+The current navigation model accepts one D.C. or D.S. instruction per chart; unsupported
+or ambiguous marker combinations are surfaced as validation warnings rather than guessed.
 
 ### 3. Tempo and expression compilation
 
