@@ -32,6 +32,10 @@ The current project is an input and gameplay prototype. It proves the real-time 
 - Persistent setup settings stored in `open-band-settings/settings.json`.
 - Toggleable live-session input debug window with pitch, string, note, lane, and signal data.
 - Waterfall diagnostic history keeps each row's original noise-floor color scale as it scrolls downward.
+  Its **Display noise floor** button switches to a fixed -60 to 0 dB magnitude scale
+  when OFF, without changing audio or note detection. This repaints the existing
+  history; the toggle resets to ON whenever you re-enter Waterfall. The view still
+  uses a windowed FFT and log-pitch bins, not raw waveform samples.
 - Basic falling-note highway and keyboard fallback controls.
 
 ## Running

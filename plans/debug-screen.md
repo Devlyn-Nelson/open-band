@@ -10,12 +10,20 @@ screen. The page uses three vertical columns, with one instrument slot at a time
 - [x] Phase 3 — Waterfall screen
 - [ ] Phase 4 — Live Session and shared UI integration
 - [ ] Phase 5 — Tests and documentation
+- [ ] Phase 6 — Raw-input views and detector bypass controls
 
 Phases 1–3 are implemented. Phase 1 added the spectrum/snapshot frame model and FFT
 helpers, Phase 2 added the bounded worker-to-Bevy diagnostic channel, and Phase 3 added
 the Settings-page Waterfall UI. Validation currently passes `cargo test` with 184 tests
 passing, 0 failing, and 2 ignored; focused Waterfall bookkeeping and initial app startup
 have also been verified.
+
+Subsequent display improvements are complete: historical rows retain their original
+noise-floor reference, and a **Display noise floor** button switches the entire history
+to a fixed -60 to 0 dB magnitude scale. This is display-only, leaves detection unchanged,
+and resets to ON on each visit. The latest full regression run passed 189 tests with
+0 failures and 2 ignored; toggle/rendering behavior is regression-tested and application
+startup was checked, but interactive Waterfall validation remains outstanding.
 
 | Left (≈25%)              | Center (≈50%)                          | Right (≈25%)                       |
 |--------------------------|----------------------------------------|------------------------------------|
@@ -77,7 +85,8 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
 - Back from the page returns to `AppState::Settings`, not Home.
 - Settings menu `Back` and mouse navigation continue to resolve to Home.
 - Resources (screen-owned):
-  - `WaterfallView { slot: usize, history: VecDeque<Vec<f32>> (≈ 10 s of rows), last_snapshot, active_notes: HashMap<note key, ActiveNote{pitch_hz, started, duration, strength}>, event_log: VecDeque<String> }`.
+  - `WaterfallView { slot: usize, history: VecDeque<WaterfallRow> (≈ 10 s of rows), last_snapshot, active_notes: HashMap<note key, ActiveNote{pitch_hz, started, duration, strength}>, event_log: VecDeque<String>, noise_floor_enabled: bool }`.
+    Each `WaterfallRow` stores spectrum bins and the noise floor captured with that row.
   - `WaterfallImage(Handle<Image>)` — a `width = bin count`, `height = history rows` RGBA texture.
 - Systems:
   - `setup_waterfall` (OnEnter): spawn a root `Node` row with three column `Node`s: left `Text`,
@@ -88,8 +97,9 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
   - `receive_waterfall_data`: drain `InstrumentEvent`s (update active notes / sustain /
     end + event log; filter by selected slot) and `DiagnosticFrame`s (push rows, keep latest snapshot).
   - `paint_waterfall`: write history into the image, newest row at the top; map magnitude
-    → color with a dB scale relative to the noise floor (dark blue → yellow → white).
-    Rewrite only when new rows arrived.
+    → color with a dB scale relative to each row's original noise floor (dark blue → yellow
+    → white), or a fixed reference when **Display noise floor** is OFF.
+    Rewrite when new rows arrive, history clears, or the display toggle changes.
   - `waterfall_text_display`: render left (snapshot) and right (active notes + sustain + recent log).
   - `cleanup_waterfall` (OnExit): despawn, `diagnostics_enabled = false`, drop resources.
 - Axis labels: note names at each C plus the slot's open strings (via `slot.open_frequencies()`),
@@ -127,6 +137,42 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
   note the diagnostic channel in the Runtime Flow diagram.
 - Validate: `cargo test`, then `cargo run` and check with a live instrument and with
   `BAND_HERO_RECORDING=tests/recordings/<file>.wav`.
+
+## Phase 6 — Raw-input views and detector bypass controls (planned)
+
+The existing spectrum is captured before note gating, but still uses a windowed FFT
+and log-pitch resampling. Turning off the display noise-floor reference does not bypass
+detector thresholds or expose raw waveform samples.
+
+- [ ] **Raw waveform view:** show pre-detector audio samples, with signal level and
+  clipping indicators, to inspect hum, distortion, and input amplitude without pitch
+  estimation or log-frequency resampling. Publish bounded, downsampled display data
+  from the worker; do not move audio processing into Bevy or the device callback.
+- [ ] **Detector amplitude-gate bypass:** separately bypass adaptive noise-floor and
+  minimum-level/peak thresholds for the selected detector. Expose which gates apply to
+  each profile so quiet-signal tests do not leave an undocumented threshold active.
+- [ ] **Pitch-confidence bypass:** expose otherwise rejected pitch estimates alongside
+  their confidence, with an explicit option to bypass confidence rejection for diagnostic
+  note output. Label untrusted estimates clearly; this is separate from amplitude gating.
+- [ ] **Onset/debounce bypass:** inspect candidate detections before onset requirements,
+  repeat-event cooldowns, and multi-window pitch-change confirmation. Preserve normal
+  Start/Sustain/End semantics or show candidates in a separate diagnostic stream rather
+  than emitting malformed events.
+
+### Safety, lifecycle, and validation
+- Keep these controls independent from the display-only noise-floor toggle. Clearly
+  distinguish raw samples, spectrum magnitudes, candidate estimates, and accepted notes.
+- Bypass controls are temporary, selected-slot, Waterfall-only settings, not persisted
+  configuration. Show active bypasses prominently; restore normal detection on screen exit
+  and worker restart, and restore the old slot before switching to another.
+- Apply detector changes on the worker through explicit shared controls/commands, retaining
+  the callback → worker → Bevy boundary. Reset affected tracking state when changing modes
+  so notes do not remain stuck or leak into gameplay.
+- Add focused tests for each gate independently, combined bypasses, and restoration after
+  leaving Waterfall, switching slots, or restarting the worker. Verify bounded waveform
+  delivery and that ordinary gameplay/detection remains unchanged with bypasses disabled.
+- Document controls and limitations in `README.md`; run `cargo test` and manually validate
+  with a live input and a known recording.
 
 ## Risks / open points
 - FFT resolution: a 4096-sample window at 44.1 kHz gives ~10.8 Hz bins; below ~100 Hz

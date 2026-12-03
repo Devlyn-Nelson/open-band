@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::ui_widgets::{Activate, Button};
 use inlet::InletEvent;
 
 use crate::*;
@@ -39,6 +40,7 @@ pub(crate) struct WaterfallView {
     pub(crate) active_notes: HashMap<u8, ActiveNote>,
     pub(crate) event_log: VecDeque<String>,
     pub(crate) dirty: bool,
+    pub(crate) noise_floor_enabled: bool,
 }
 
 impl Default for WaterfallView {
@@ -50,6 +52,7 @@ impl Default for WaterfallView {
             active_notes: HashMap::new(),
             event_log: VecDeque::with_capacity(12),
             dirty: true,
+            noise_floor_enabled: true,
         }
     }
 }
@@ -83,6 +86,29 @@ pub(crate) struct WaterfallRightText;
 ///
 /// AI_CODE
 pub(crate) struct WaterfallAxisText;
+
+/// Display-only noise-floor toggle owned by the Waterfall screen. AI_CODE
+#[derive(Component)]
+struct WaterfallNoiseFloorButton;
+
+/// Switch the display reference without modifying detector state. AI_CODE
+fn toggle_waterfall_noise_floor(
+    activate: On<Activate>,
+    mut view: ResMut<WaterfallView>,
+    mut buttons: Query<&mut Text, With<WaterfallNoiseFloorButton>>,
+) {
+    let Ok(mut text) = buttons.get_mut(activate.entity) else {
+        return;
+    };
+    view.noise_floor_enabled = !view.noise_floor_enabled;
+    view.dirty = true;
+    **text = if view.noise_floor_enabled {
+        "Display noise floor: ON"
+    } else {
+        "Display noise floor: OFF (fixed scale)"
+    }
+    .into();
+}
 
 /// Add or update active-note state for one normalized instrument event.
 ///
@@ -199,6 +225,28 @@ pub(crate) fn setup_waterfall(
         },
         WaterfallEntity,
     ));
+
+    commands
+        .spawn((
+            Button::default(),
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(22.0),
+                right: Val::Px(34.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.13, 0.18, 0.19)),
+            Text::new("Display noise floor: ON"),
+            TextFont {
+                font_size: FontSize::Px(14.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.9, 0.95, 1.0)),
+            WaterfallNoiseFloorButton,
+            WaterfallEntity,
+        ))
+        .observe(toggle_waterfall_noise_floor);
 
     commands
         .spawn((
@@ -408,8 +456,13 @@ pub(crate) fn paint_waterfall(
         pixel.copy_from_slice(&[4, 8, 18, 255]);
     }
     for (row_index, row) in view.history.iter().rev().take(WATERFALL_HEIGHT).enumerate() {
+        let reference = if view.noise_floor_enabled {
+            row.noise_floor
+        } else {
+            1.0
+        };
         for (column, magnitude) in row.bins.iter().enumerate().take(WATERFALL_WIDTH) {
-            let color = waterfall_color(*magnitude, row.noise_floor);
+            let color = waterfall_color(*magnitude, reference);
             let offset = (row_index * WATERFALL_WIDTH + column) * 4;
             if let Some(pixel) = data.get_mut(offset..offset + 4) {
                 pixel.copy_from_slice(&color);
@@ -620,7 +673,7 @@ pub(crate) fn cleanup_waterfall(
 }
 
 #[test]
-/// Scrolling preserves old colors while new rows use their own noise floor. AI_CODE
+/// History preserves its scale, and the toggle repaints and restores existing rows. AI_CODE
 fn waterfall_history_preserves_original_color_scale() {
     let mut images = Assets::<Image>::default();
     let handle = images.add(Image::new(
@@ -677,6 +730,43 @@ fn waterfall_history_preserves_original_color_scale() {
         original
     );
     assert_ne!(&pixels[..4], original);
+
+    let button = app
+        .world_mut()
+        .spawn((
+            Text::new("Display noise floor: ON"),
+            WaterfallNoiseFloorButton,
+        ))
+        .observe(toggle_waterfall_noise_floor)
+        .id();
+    app.world_mut().trigger(Activate { entity: button });
+    assert!(!app.world().resource::<WaterfallView>().noise_floor_enabled);
+    assert_eq!(
+        app.world().entity(button).get::<Text>().unwrap().0,
+        "Display noise floor: OFF (fixed scale)"
+    );
+    app.update();
+    {
+        let images = app.world().resource::<Assets<Image>>();
+        let pixels = images.get(&handle).unwrap().data.as_ref().unwrap();
+        let fixed_color = waterfall_color(0.001, 1.0);
+        assert_eq!(&pixels[..4], fixed_color);
+        assert_eq!(
+            &pixels[WATERFALL_WIDTH * 4..WATERFALL_WIDTH * 4 + 4],
+            fixed_color
+        );
+        assert_ne!(fixed_color.as_slice(), original);
+    }
+    app.world_mut().trigger(Activate { entity: button });
+    app.update();
+    let images = app.world().resource::<Assets<Image>>();
+    let pixels = images.get(&handle).unwrap().data.as_ref().unwrap();
+    assert_eq!(
+        &pixels[WATERFALL_WIDTH * 4..WATERFALL_WIDTH * 4 + 4],
+        original
+    );
+    assert_ne!(&pixels[..4], original);
+    assert!(app.world().resource::<WaterfallView>().noise_floor_enabled);
 }
 
 #[test]
