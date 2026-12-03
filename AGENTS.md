@@ -23,6 +23,7 @@
 - `src/screens/editor/bulk.rs`: shared sheet/tab range selection, transactional bulk pitch/string/fret/kit mapping, measure-snapped repeat-barline insertion, and the bulk-edit draft menu.
 - `src/screens/editor/references.rs`: paged, timing-only other-track reference data and navigation shared by sheet/tab renderers.
 - `src/notation/mod.rs`: framework-agnostic sheet-music layout (measures, ties, beaming, rest inference, clef selection); consumed by the chart editor's future sheet view and the future live gameplay notation overlay.
+- `src/performance/mod.rs`: score-to-performance compiler and runtime event model (absolute-time string/fret, percussion-lane, and vocal targets with input rules and source-event references); gameplay plays this compiled model instead of the authored score.
 - `charts/`: built-in chart data loaded at compile time.
 - `tunings/`: named string tunings loaded at runtime for Input Setup and the chart editor (embedded fallback if missing).
 - `kits/`: named percussion kits loaded at runtime for Input Setup and the chart editor (embedded fallback if missing).
@@ -51,6 +52,7 @@ The worker performs detection off the Bevy thread. Bevy owns state transitions, 
 - Device selection, input slot models, and persisted settings belong in `src/settings/mod.rs` and `src/screens/setup.rs`.
 - Chart editing (document/track management) belongs in `src/screens/editor.rs`; it reads the shared chart model and settings libraries, but owns no gameplay or input-device state.
 - Sheet-music layout logic belongs in `src/notation/mod.rs`, independent of any rendering framework or UI; it must not depend on screen modules so both editor and gameplay can consume it.
+- Score-to-performance compilation and runtime event types belong in `src/performance/mod.rs`; it reads the chart model without mutating it and must not depend on screen, input, or Bevy code.
 - Bevy systems should consume normalized `InstrumentEvent` values rather than reaching into audio callbacks.
 - Keep constants local to the module that owns the behavior; avoid adding new global configuration without a user-facing need.
 

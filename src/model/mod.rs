@@ -649,7 +649,7 @@ pub(crate) struct Kit {
 
 impl Kit {
     /// AI_CODE
-    fn piece(&self, name: &str) -> Option<&KitPiece> {
+    pub(crate) fn piece(&self, name: &str) -> Option<&KitPiece> {
         self.pieces.iter().find(|piece| piece.name == name)
     }
 }
@@ -1461,7 +1461,7 @@ pub(crate) fn resolved_duration_ticks(events: &[ChartEvent], index: usize, resol
 }
 
 /// AI_CODE
-fn tie_content_matches(left: &ChartEvent, right: &ChartEvent) -> bool {
+pub(crate) fn tie_content_matches(left: &ChartEvent, right: &ChartEvent) -> bool {
     match (&left.content, &right.content) {
         (NoteContent::Pitched { note: left, .. }, NoteContent::Pitched { note: right, .. }) => {
             left == right
@@ -2064,7 +2064,7 @@ impl Chart {
 }
 
 /// AI_CODE
-fn best_string_fret(
+pub(crate) fn best_string_fret(
     midi_note: u8,
     open_midi: &[u8],
     capo: u8,

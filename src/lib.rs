@@ -10,6 +10,9 @@ mod audio;
 mod input;
 mod model;
 mod notation;
+// \/ AI_CODE \/
+mod performance;
+// /\ AI_CODE /\
 mod screens;
 mod settings;
 
@@ -18,6 +21,10 @@ use audio::*;
 use input::*;
 use model::*;
 use notation::*;
+// \/ AI_CODE \/
+#[allow(unused_imports)]
+use performance::*;
+// /\ AI_CODE /\
 use screens::*;
 use settings::*;
 
