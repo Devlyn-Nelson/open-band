@@ -945,6 +945,12 @@ pub(crate) struct EventRelation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ChartTrack {
     pub(crate) name: String,
+    // \/ AI_CODE \/
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<String>,
+    // /\ AI_CODE /\
     pub(crate) kind: InstrumentKind,
     #[serde(default)]
     pub(crate) tuning: Option<Tuning>,

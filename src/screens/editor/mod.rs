@@ -2449,6 +2449,10 @@ fn snap_interval_label(interval: SnapInterval) -> &'static str {
 pub(crate) fn new_track(kind: InstrumentKind) -> ChartTrack {
     ChartTrack {
         name: "New Track".into(),
+        // \/ AI_CODE \/
+        id: None,
+        role: None,
+        // /\ AI_CODE /\
         kind,
         tuning: matches!(kind, InstrumentKind::Strings).then(Tuning::default),
         kit: matches!(kind, InstrumentKind::Percussion).then(Kit::default),

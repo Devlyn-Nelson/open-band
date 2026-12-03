@@ -18,10 +18,11 @@
 
 use crate::model::{
     Articulation, BendSpec, Chart, ChartEvent, ChartTrack, DynamicLevel, GraceKind, InstrumentKind,
-    NoteAttack, NoteContent, NoteDynamics, NoteTransition, PerformanceDifficulty, PitchMotion,
-    ScoreExpression, ScoreMarker, best_string_fret, midi_note_name, midi_to_frequency,
+    Kit, NoteAttack, NoteContent, NoteDynamics, NoteTransition, PerformanceDifficulty, PitchMotion,
+    ScoreExpression, ScoreMarker, Tuning, best_string_fret, midi_note_name, midi_to_frequency,
     resolve_string_fret, resolved_duration_ticks, tie_content_matches,
 };
+use crate::settings::InstrumentSlot;
 
 /// Where in the authored score a compiled runtime event came from.
 ///
@@ -166,6 +167,73 @@ pub(crate) struct RuntimeTrack {
     pub(crate) events: Vec<RuntimeEvent>,
 }
 
+/// An explicit association between a score track and one configured input slot.
+///
+/// The score's tuning/kit remains the interpretation target; runtime configuration is
+/// retained separately so later conversion can report or adapt differences.
+///
+/// AI_CODE
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeTrackBinding {
+    pub(crate) track_index: usize,
+    pub(crate) slot_index: usize,
+    pub(crate) overridden: bool,
+    pub(crate) score_tuning: Option<Tuning>,
+    pub(crate) runtime_tuning: Option<Tuning>,
+    pub(crate) score_kit: Option<Kit>,
+    pub(crate) runtime_kit: Option<Kit>,
+}
+
+/// Why an automatic or explicitly requested runtime binding could not be made.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RuntimeBindingIssueKind {
+    Missing,
+    Ambiguous,
+    Incompatible,
+    InvalidOverride,
+}
+
+/// A pre-play binding problem with candidate slots and user-readable diagnostics.
+///
+/// AI_CODE
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeBindingIssue {
+    pub(crate) track_index: usize,
+    pub(crate) kind: RuntimeBindingIssueKind,
+    pub(crate) message: String,
+    pub(crate) candidate_slot_indices: Vec<usize>,
+}
+
+/// Player-selected slot for a score track, keyed by its current chart index.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrackBindingOverride {
+    pub(crate) track_index: usize,
+    pub(crate) slot_index: usize,
+}
+
+/// Results for every score track; gameplay may start only when this report is ready.
+///
+/// AI_CODE
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeBindingReport {
+    pub(crate) track_count: usize,
+    pub(crate) bindings: Vec<RuntimeTrackBinding>,
+    pub(crate) issues: Vec<RuntimeBindingIssue>,
+}
+
+impl RuntimeBindingReport {
+    /// True only when each score track has exactly one compatible input slot.
+    ///
+    /// AI_CODE
+    pub(crate) fn is_ready(&self) -> bool {
+        self.issues.is_empty() && self.bindings.len() == self.track_count
+    }
+}
+
 /// A non-fatal problem found while compiling, pointing at the score event it concerns
 /// when one is identifiable.
 ///
@@ -192,6 +260,10 @@ pub(crate) struct Performance {
     pub(crate) expression_spans: Vec<RuntimeExpressionSpan>,
     pub(crate) tempo_curve: Option<PerformanceTempoCurve>,
     pub(crate) options: PerformanceOptions,
+    /// `None` when the caller has not requested input-slot binding.
+    ///
+    /// AI_CODE
+    pub(crate) binding_report: Option<RuntimeBindingReport>,
 }
 
 /// Performance-only tempo and key choices. These values are never written back to the
@@ -693,7 +765,28 @@ pub(crate) fn compile_performance_with_options(
         expression_spans: compile_expression_spans(chart, &timeline.spans, &tempo_curve),
         tempo_curve: Some(tempo_curve),
         options,
+        // \/ AI_CODE \/
+        binding_report: None,
+        // /\ AI_CODE /\
     })
+}
+
+/// Compile gameplay data and bind every score track to a configured instrument slot.
+///
+/// The returned report must be ready before gameplay starts. Binding issues remain
+/// attached to the performance so the caller can present them without losing the compiled
+/// score timeline.
+///
+/// AI_CODE
+pub(crate) fn compile_performance_with_bindings(
+    chart: &Chart,
+    options: PerformanceOptions,
+    slots: &[InstrumentSlot],
+    overrides: &[TrackBindingOverride],
+) -> Result<Performance, Vec<String>> {
+    let mut performance = compile_performance_with_options(chart, options)?;
+    performance.binding_report = Some(bind_score_tracks(chart, slots, overrides));
+    Ok(performance)
 }
 
 /// Build an explicit failed result for the compatibility wrapper that exposes warnings.
@@ -730,7 +823,486 @@ fn failed_performance(
         expression_spans: Vec::new(),
         tempo_curve: None,
         options,
+        // \/ AI_CODE \/
+        binding_report: None,
+        // /\ AI_CODE /\
     }
+}
+
+/// Match score tracks to configured input slots without inferring identity from track names.
+///
+/// Tracks with several compatible candidates remain unbound until the player supplies an
+/// override. A slot can serve at most one score track in a performance.
+///
+/// AI_CODE
+fn bind_score_tracks(
+    chart: &Chart,
+    slots: &[InstrumentSlot],
+    overrides: &[TrackBindingOverride],
+) -> RuntimeBindingReport {
+    let mut bindings = Vec::new();
+    let mut issues = Vec::new();
+    let mut overrides_by_track = std::collections::HashMap::<usize, Vec<usize>>::new();
+    for override_ in overrides {
+        overrides_by_track
+            .entry(override_.track_index)
+            .or_default()
+            .push(override_.slot_index);
+    }
+
+    for track_index in overrides_by_track
+        .keys()
+        .filter(|track_index| **track_index >= chart.tracks.len())
+    {
+        issues.push(RuntimeBindingIssue {
+            track_index: *track_index,
+            kind: RuntimeBindingIssueKind::InvalidOverride,
+            message: format!(
+                "binding override references missing score track {track_index}; available runtime slots: {}",
+                describe_available_slots(slots)
+            ),
+            candidate_slot_indices: Vec::new(),
+        });
+    }
+
+    let mut explicit_candidates = Vec::new();
+    let mut override_tracks = std::collections::HashSet::new();
+    for (track_index, track) in chart.tracks.iter().enumerate() {
+        let Some(requested) = overrides_by_track.get(&track_index) else {
+            continue;
+        };
+        override_tracks.insert(track_index);
+        if requested.len() != 1 {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::InvalidOverride,
+                format!("multiple binding overrides were supplied for score track {track_index}"),
+                Vec::new(),
+                slots,
+            ));
+            continue;
+        }
+        let slot_index = requested[0];
+        let Some(slot) = slots.get(slot_index) else {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::InvalidOverride,
+                format!("binding override selects nonexistent slot {slot_index}"),
+                Vec::new(),
+                slots,
+            ));
+            continue;
+        };
+        if let Err(reason) = slot_compatibility(track, slot) {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::Incompatible,
+                format!("selected slot {slot_index} is incompatible: {reason}"),
+                vec![slot_index],
+                slots,
+            ));
+            continue;
+        }
+        explicit_candidates.push((track_index, slot_index));
+    }
+
+    let mut explicit_slot_users = std::collections::HashMap::<usize, Vec<usize>>::new();
+    for (track_index, slot_index) in &explicit_candidates {
+        explicit_slot_users
+            .entry(*slot_index)
+            .or_default()
+            .push(*track_index);
+    }
+    let mut reserved_slots = std::collections::HashSet::new();
+    for (slot_index, track_indices) in explicit_slot_users {
+        if track_indices.len() > 1 {
+            for track_index in track_indices {
+                issues.push(binding_issue(
+                    track_index,
+                    &chart.tracks[track_index],
+                    RuntimeBindingIssueKind::InvalidOverride,
+                    format!("slot {slot_index} is explicitly assigned to multiple score tracks"),
+                    vec![slot_index],
+                    slots,
+                ));
+            }
+            continue;
+        }
+        let track_index = track_indices[0];
+        reserved_slots.insert(slot_index);
+        bindings.push(make_binding(
+            track_index,
+            slot_index,
+            &chart.tracks[track_index],
+            &slots[slot_index],
+            true,
+        ));
+    }
+
+    let mut automatic_candidates = Vec::new();
+    for (track_index, track) in chart.tracks.iter().enumerate() {
+        if override_tracks.contains(&track_index) {
+            continue;
+        }
+        let kind_candidates = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.kind == track.kind)
+            .collect::<Vec<_>>();
+        if kind_candidates.is_empty() {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::Missing,
+                format!("no runtime slot has instrument kind {:?}", track.kind),
+                Vec::new(),
+                slots,
+            ));
+            continue;
+        }
+        let selector_candidates = kind_candidates
+            .iter()
+            .copied()
+            .filter(|(_, slot)| explicit_selector_matches(track, slot))
+            .collect::<Vec<_>>();
+        if selector_candidates.is_empty() {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::Missing,
+                "no same-kind runtime slot matches the track's explicit ID/role".into(),
+                kind_candidates.iter().map(|(index, _)| *index).collect(),
+                slots,
+            ));
+            continue;
+        }
+
+        let mut compatible = Vec::new();
+        let mut incompatibilities = Vec::new();
+        let mut incompatible_slot_indices = Vec::new();
+        for (slot_index, slot) in selector_candidates {
+            match slot_compatibility(track, slot) {
+                Ok(()) => compatible.push((slot_index, slot)),
+                Err(reason) => {
+                    incompatible_slot_indices.push(slot_index);
+                    incompatibilities.push(format!("slot {slot_index}: {reason}"));
+                }
+            }
+        }
+        if compatible.is_empty() {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::Incompatible,
+                format!(
+                    "no candidate can support the score track ({})",
+                    incompatibilities.join("; ")
+                ),
+                incompatible_slot_indices,
+                slots,
+            ));
+            continue;
+        }
+
+        let free = compatible
+            .iter()
+            .filter(|(slot_index, _)| !reserved_slots.contains(slot_index))
+            .copied()
+            .collect::<Vec<_>>();
+        if free.is_empty() {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::Incompatible,
+                format!(
+                    "all compatible slots are already explicitly bound: {}",
+                    compatible
+                        .iter()
+                        .map(|(index, _)| index.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                compatible.iter().map(|(index, _)| *index).collect(),
+                slots,
+            ));
+        } else if free.len() > 1 {
+            issues.push(binding_issue(
+                track_index,
+                track,
+                RuntimeBindingIssueKind::Ambiguous,
+                format!(
+                    "multiple compatible slots match: {}",
+                    free.iter()
+                        .map(|(index, _)| index.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                free.iter().map(|(index, _)| *index).collect(),
+                slots,
+            ));
+        } else {
+            automatic_candidates.push((track_index, free[0].0));
+        }
+    }
+
+    let mut automatic_slot_users = std::collections::HashMap::<usize, Vec<usize>>::new();
+    for (track_index, slot_index) in &automatic_candidates {
+        automatic_slot_users
+            .entry(*slot_index)
+            .or_default()
+            .push(*track_index);
+    }
+    for (slot_index, track_indices) in automatic_slot_users {
+        if track_indices.len() > 1 {
+            for track_index in track_indices {
+                issues.push(binding_issue(
+                    track_index,
+                    &chart.tracks[track_index],
+                    RuntimeBindingIssueKind::Ambiguous,
+                    format!(
+                        "slot {slot_index} is the only compatible candidate for multiple score tracks; choose explicit bindings"
+                    ),
+                    vec![slot_index],
+                    slots,
+                ));
+            }
+            continue;
+        }
+        let track_index = track_indices[0];
+        bindings.push(make_binding(
+            track_index,
+            slot_index,
+            &chart.tracks[track_index],
+            &slots[slot_index],
+            false,
+        ));
+    }
+
+    bindings.sort_by_key(|binding| binding.track_index);
+    issues.sort_by_key(|issue| issue.track_index);
+    RuntimeBindingReport {
+        track_count: chart.tracks.len(),
+        bindings,
+        issues,
+    }
+}
+
+/// Match only explicit track ID/role metadata; display names are intentionally ignored.
+///
+/// AI_CODE
+fn explicit_selector_matches(track: &ChartTrack, slot: &InstrumentSlot) -> bool {
+    track
+        .id
+        .as_ref()
+        .is_none_or(|track_id| slot.id.as_ref() == Some(track_id))
+        && track
+            .role
+            .as_ref()
+            .is_none_or(|track_role| slot.role.as_ref() == Some(track_role))
+}
+
+/// Check the exact-pitch and kit-piece compatibility baseline for one slot.
+///
+/// AI_CODE
+fn slot_compatibility(track: &ChartTrack, slot: &InstrumentSlot) -> Result<(), String> {
+    if track.kind != slot.kind {
+        return Err(format!(
+            "score kind {:?} does not match slot kind {:?}",
+            track.kind, slot.kind
+        ));
+    }
+    match track.kind {
+        InstrumentKind::Strings => {
+            let expected = track
+                .tuning
+                .as_ref()
+                .ok_or_else(|| "score track has no embedded tuning".to_string())?;
+            expected
+                .open_midi()
+                .map_err(|error| format!("score tuning is invalid: {error}"))?;
+            let runtime = slot
+                .tuning
+                .as_ref()
+                .ok_or_else(|| "runtime slot has no tuning".to_string())?;
+            let open_midi = runtime
+                .open_midi()
+                .map_err(|error| format!("runtime tuning is invalid: {error}"))?;
+            for (event_index, event) in track.notes.iter().enumerate() {
+                if let NoteContent::Pitched { note, .. } = event.content
+                    && best_string_fret(note, &open_midi, 0, None).is_none()
+                {
+                    return Err(format!(
+                        "runtime tuning cannot play score event {event_index} ({}) at exact pitch",
+                        midi_note_name(note)
+                    ));
+                }
+            }
+            Ok(())
+        }
+        InstrumentKind::Percussion => {
+            let expected = track
+                .kit
+                .as_ref()
+                .ok_or_else(|| "score track has no embedded kit".to_string())?;
+            let runtime = slot
+                .kit
+                .as_ref()
+                .ok_or_else(|| "runtime slot has no kit".to_string())?;
+            let mut required_pieces = std::collections::BTreeSet::new();
+            for event in &track.notes {
+                if let NoteContent::Percussive { piece } = &event.content {
+                    if expected.piece(piece).is_none() {
+                        return Err(format!(
+                            "score event references piece \"{piece}\" missing from its expected kit"
+                        ));
+                    }
+                    required_pieces.insert(piece.clone());
+                    if let Some(hints) = &event.performance {
+                        required_pieces.extend(hints.roll.iter().cloned());
+                        required_pieces.extend(hints.droll.iter().cloned());
+                    }
+                }
+            }
+            for piece in required_pieces {
+                if runtime.piece(&piece).is_none() {
+                    return Err(format!("runtime kit is missing required piece \"{piece}\""));
+                }
+            }
+            Ok(())
+        }
+        InstrumentKind::Voice => Ok(()),
+    }
+}
+
+/// Capture score-side and runtime-side setup without mutating either configuration.
+///
+/// AI_CODE
+fn make_binding(
+    track_index: usize,
+    slot_index: usize,
+    track: &ChartTrack,
+    slot: &InstrumentSlot,
+    overridden: bool,
+) -> RuntimeTrackBinding {
+    RuntimeTrackBinding {
+        track_index,
+        slot_index,
+        overridden,
+        score_tuning: track.tuning.clone(),
+        runtime_tuning: slot.tuning.clone(),
+        score_kit: track.kit.clone(),
+        runtime_kit: slot.kit.clone(),
+    }
+}
+
+/// Format a binding diagnostic with score requirements and all configured slots.
+///
+/// AI_CODE
+fn binding_issue(
+    track_index: usize,
+    track: &ChartTrack,
+    kind: RuntimeBindingIssueKind,
+    reason: String,
+    candidate_slot_indices: Vec<usize>,
+    slots: &[InstrumentSlot],
+) -> RuntimeBindingIssue {
+    RuntimeBindingIssue {
+        track_index,
+        kind,
+        message: format!(
+            "Score track {track_index} ({}) {}. Expected {}. Available runtime slots: {}.",
+            track_identity(track),
+            reason,
+            expected_instrument_config(track),
+            describe_available_slots(slots)
+        ),
+        candidate_slot_indices,
+    }
+}
+
+/// Describe a score track using its display name and any stable identity metadata.
+///
+/// AI_CODE
+fn track_identity(track: &ChartTrack) -> String {
+    let mut parts = vec![format!("\"{}\"", track.name)];
+    if let Some(id) = &track.id {
+        parts.push(format!("id={id:?}"));
+    }
+    if let Some(role) = &track.role {
+        parts.push(format!("role={role:?}"));
+    }
+    parts.join(", ")
+}
+
+/// Format the score-side tuning, kit, or voice requirement.
+///
+/// AI_CODE
+fn expected_instrument_config(track: &ChartTrack) -> String {
+    match track.kind {
+        InstrumentKind::Strings => format!(
+            "score tuning {}",
+            track
+                .tuning
+                .as_ref()
+                .map_or_else(|| "(missing)".into(), |tuning| tuning.strings.join("-"))
+        ),
+        InstrumentKind::Percussion => format!(
+            "score kit {}",
+            track.kit.as_ref().map_or_else(
+                || "(missing)".into(),
+                |kit| kit
+                    .pieces
+                    .iter()
+                    .map(|piece| piece.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        ),
+        InstrumentKind::Voice => "voice input".into(),
+    }
+}
+
+/// Format the runtime input choices included in binding diagnostics.
+///
+/// AI_CODE
+fn describe_available_slots(slots: &[InstrumentSlot]) -> String {
+    if slots.is_empty() {
+        return "none configured".into();
+    }
+    slots
+        .iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            let mut description = format!("#{index} {:?}", slot.kind);
+            if let Some(id) = &slot.id {
+                description.push_str(&format!(" id={id:?}"));
+            }
+            if let Some(role) = &slot.role {
+                description.push_str(&format!(" role={role:?}"));
+            }
+            if let Some(device) = &slot.device {
+                description.push_str(&format!(" device={device:?}"));
+            }
+            if let Some(tuning) = &slot.tuning {
+                description.push_str(&format!(" tuning={}", tuning.strings.join("-")));
+            }
+            if let Some(kit) = &slot.kit {
+                description.push_str(&format!(
+                    " kit={}",
+                    kit.pieces
+                        .iter()
+                        .map(|piece| piece.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ));
+            }
+            description
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Return navigation expansion errors for the chart editor's validation report.
@@ -3000,5 +3572,156 @@ fn validates_tempo_curve_conflicts_and_options() {
             }
         )
         .is_err()
+    );
+}
+
+/// Track identity and compatible runtime tuning produce a binding without conflating setups.
+///
+/// AI_CODE
+#[test]
+fn binds_tracks_by_identity_and_preserves_score_and_runtime_tuning() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Binding", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Bass", "id": "bass-part", "role": "bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [{ "start": 0, "length": 4, "note": "E2" }]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let mut slot = InstrumentSlot::default_for(InstrumentKind::Strings);
+    slot.id = Some("bass-part".into());
+    slot.role = Some("bass".into());
+    slot.tuning = Some(Tuning {
+        strings: vec!["D1".into(), "A1".into(), "D2".into(), "G2".into()],
+    });
+
+    let performance = compile_performance_with_bindings(
+        &chart,
+        PerformanceOptions::default(),
+        &[slot.clone()],
+        &[],
+    )
+    .unwrap();
+    let report = performance.binding_report.unwrap();
+    assert!(report.is_ready());
+    assert_eq!(report.bindings.len(), 1);
+    assert_eq!(report.bindings[0].slot_index, 0);
+    assert!(!report.bindings[0].overridden);
+    assert_eq!(report.bindings[0].score_tuning, chart.tracks[0].tuning);
+    assert_eq!(report.bindings[0].runtime_tuning, slot.tuning);
+}
+
+/// Missing, incompatible, ambiguous, and explicit binding choices produce actionable reports.
+///
+/// AI_CODE
+#[test]
+fn reports_binding_failures_and_accepts_explicit_override() {
+    let voice_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Voice binding", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{ "name": "Voice", "kind": "voice" }]
+    }"#,
+    )
+    .unwrap();
+    let voice_slots = [
+        InstrumentSlot::default_for(InstrumentKind::Voice),
+        InstrumentSlot::default_for(InstrumentKind::Voice),
+    ];
+    let ambiguous = bind_score_tracks(&voice_chart, &voice_slots, &[]);
+    assert_eq!(ambiguous.issues[0].kind, RuntimeBindingIssueKind::Ambiguous);
+    assert_eq!(ambiguous.issues[0].candidate_slot_indices, [0, 1]);
+    assert!(
+        ambiguous.issues[0]
+            .message
+            .contains("Available runtime slots")
+    );
+
+    let overridden = bind_score_tracks(
+        &voice_chart,
+        &voice_slots,
+        &[TrackBindingOverride {
+            track_index: 0,
+            slot_index: 1,
+        }],
+    );
+    assert!(overridden.is_ready());
+    assert_eq!(overridden.bindings[0].slot_index, 1);
+    assert!(overridden.bindings[0].overridden);
+
+    let missing = bind_score_tracks(&voice_chart, &[], &[]);
+    assert_eq!(missing.issues[0].kind, RuntimeBindingIssueKind::Missing);
+
+    let strings_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Tuning mismatch", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [{ "start": 0, "length": 4, "note": "E1" }]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let mut incompatible_slot = InstrumentSlot::default_for(InstrumentKind::Strings);
+    incompatible_slot.tuning = Some(Tuning {
+        strings: vec!["F1".into(), "A1".into(), "D2".into(), "G2".into()],
+    });
+    let incompatible = bind_score_tracks(&strings_chart, &[incompatible_slot], &[]);
+    assert_eq!(
+        incompatible.issues[0].kind,
+        RuntimeBindingIssueKind::Incompatible
+    );
+    assert!(
+        incompatible.issues[0]
+            .message
+            .contains("score tuning E1-A1-D2-G2")
+    );
+    assert!(incompatible.issues[0].message.contains("runtime tuning"));
+    assert_eq!(incompatible.issues[0].candidate_slot_indices, [0]);
+
+    let percussion_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Kit mismatch", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Drums", "kind": "percussion",
+            "kit": { "lanes": 1, "pieces": [
+                { "name": "kick", "trigger": "kick", "lane": 0 }
+            ] },
+            "notes": [{ "start": 0, "length": 4, "piece": "kick" }]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let mut incompatible_kit_slot = InstrumentSlot::default_for(InstrumentKind::Percussion);
+    incompatible_kit_slot.kit = Some(Kit {
+        lanes: 1,
+        pieces: vec![crate::model::KitPiece {
+            name: "snare".into(),
+            trigger: "snare".into(),
+            lane: Some(0),
+            lane_span: None,
+            symbol: None,
+        }],
+    });
+    let kit_mismatch = bind_score_tracks(&percussion_chart, &[incompatible_kit_slot], &[]);
+    assert_eq!(
+        kit_mismatch.issues[0].kind,
+        RuntimeBindingIssueKind::Incompatible
+    );
+    assert!(
+        kit_mismatch.issues[0]
+            .message
+            .contains("runtime kit is missing required piece \"kick\"")
     );
 }

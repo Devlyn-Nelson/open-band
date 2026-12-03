@@ -25,6 +25,14 @@ pub(crate) enum DetectorProfile {
 /// AI_CODE
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct InstrumentSlot {
+    // \/ AI_CODE \/
+    /// Optional stable identity used by explicit score-track bindings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
+    /// Optional semantic role such as `lead`, `bass`, or `vocals`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<String>,
+    // /\ AI_CODE /\
     pub(crate) kind: InstrumentKind,
     /// Stable CPAL device id (`Strings`/`Voice`) or `midi:<index>` port key (`Percussion`).
     #[serde(default)]
@@ -49,6 +57,10 @@ impl InstrumentSlot {
     pub(crate) fn default_for(kind: InstrumentKind) -> Self {
         match kind {
             InstrumentKind::Strings => Self {
+                // \/ AI_CODE \/
+                id: None,
+                role: None,
+                // /\ AI_CODE /\
                 kind,
                 device: None,
                 tuning: Some(Tuning::default()),
@@ -56,6 +68,10 @@ impl InstrumentSlot {
                 detector: DetectorProfile::PerString,
             },
             InstrumentKind::Percussion => Self {
+                // \/ AI_CODE \/
+                id: None,
+                role: None,
+                // /\ AI_CODE /\
                 kind,
                 device: None,
                 tuning: None,
@@ -63,6 +79,10 @@ impl InstrumentSlot {
                 detector: DetectorProfile::PerString,
             },
             InstrumentKind::Voice => Self {
+                // \/ AI_CODE \/
+                id: None,
+                role: None,
+                // /\ AI_CODE /\
                 kind,
                 device: None,
                 tuning: None,
@@ -157,6 +177,10 @@ fn default_slots(
     };
     vec![
         InstrumentSlot {
+            // \/ AI_CODE \/
+            id: None,
+            role: None,
+            // /\ AI_CODE /\
             kind: InstrumentKind::Strings,
             device: audio_device("BAND_HERO_GUITAR_DEVICE"),
             tuning: Some(guitar_tuning),
@@ -164,6 +188,10 @@ fn default_slots(
             detector: DetectorProfile::Polyphonic,
         },
         InstrumentSlot {
+            // \/ AI_CODE \/
+            id: None,
+            role: None,
+            // /\ AI_CODE /\
             kind: InstrumentKind::Strings,
             device: audio_device("BAND_HERO_BASS_DEVICE"),
             tuning: Some(bass_tuning),

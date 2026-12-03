@@ -3,7 +3,7 @@
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 
-**Progress: Parts 1, 2, 3, and 4 complete.** The compiler lives in `src/performance/mod.rs`;
+**Progress: Parts 1, 2, 3, 4, and 4.1 complete.** The compiler lives in `src/performance/mod.rs`;
 the authored chart remains unchanged.
 
 ### 1. Runtime model — Complete
@@ -67,15 +67,24 @@ events default to required unless explicitly marked optional.
 
 ### 4.1. Chart-track to runtime-instrument binding
 
-- Add an explicit runtime binding step from each score track to an `InstrumentSlot`; gameplay
+- [x] Add an explicit runtime binding step from each score track to an `InstrumentSlot`; gameplay
   must never guess a device solely from a track name.
-- Match candidates by instrument kind, explicit track role/ID, and compatible tuning or kit.
-- Report missing, ambiguous, or incompatible bindings before gameplay starts, including the
+- [x] Match candidates by instrument kind, optional explicit track role/ID, and compatible
+  tuning or kit.
+- [x] Report missing, ambiguous, or incompatible bindings before gameplay starts, including the
   expected score tuning/kit and the available runtime slots.
-- Allow the player to override a binding when multiple compatible instruments are configured,
+- [x] Allow the caller to supply a player-selected override when multiple compatible instruments
+  are configured,
   while retaining the score's expected tuning/kit as the conversion target.
-- Keep physical device identity, detector profile, and input calibration in runtime settings;
+- [x] Keep physical device identity, detector profile, and input calibration in runtime settings;
   do not write them into the score chart.
+
+The runtime binding report keeps the score's embedded tuning/kit separate from the selected
+slot's runtime setup. Automatic string matching requires every authored pitch to be playable
+at exact pitch; percussion matching requires the runtime kit to contain the score pieces and
+roll targets used by the track. Ambiguous choices require an explicit track-to-slot override,
+which still undergoes kind and compatibility checks. Optional track/slot IDs and roles are
+matching metadata; display names are never used as identity.
 
 ### 4.2. Best-effort tuning conversion
 
@@ -140,7 +149,7 @@ events default to required unless explicitly marked optional.
 - [x] Test key transposition and tempo scaling without mutating the authored score.
 - [x] Test preferred-string/fret resolution, kit-lane overrides and fallbacks, and
   difficulty/required defaults.
-- Test score-track/runtime-slot binding for compatible, ambiguous, missing, and incompatible
+- [x] Test score-track/runtime-slot binding for compatible, ambiguous, missing, and incompatible
   instruments.
 - Test tuning conversion with A0-D1-G1-C2-F2 to B0-E1-A1-D2-G2, including exact playable
   notes, octave fallback, pitch-deviation reporting, global transposition, and preservation
