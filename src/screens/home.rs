@@ -68,8 +68,8 @@ pub(crate) fn setup_settings(mut commands: Commands) {
             ..default()
         },
         // \/ AI_CODE \/
-        // The five setup tools start on text line 2, below the title and a blank line.
-        MenuMouse::block_bundle(2, 5),
+        // The six setup tools start on text line 2, below the title and a blank line.
+        MenuMouse::block_bundle(2, 6),
         // /\ AI_CODE /\
         MenuText,
     ));
@@ -164,6 +164,7 @@ fn setup_destination(option: usize) -> AppState {
         1 => AppState::Calibration,
         2 => AppState::LatencyCalibration,
         3 => AppState::Recorder,
+        4 => AppState::Waterfall,
         _ => AppState::Home,
     }
 }
@@ -182,10 +183,10 @@ pub(crate) fn system_settings_input(
     for event in nav_events.read() {
         match event.kind {
             NavigationMessage::Up => {
-                menu.setup_selected = menu.setup_selected.checked_sub(1).unwrap_or(4);
+                menu.setup_selected = menu.setup_selected.checked_sub(1).unwrap_or(5);
             }
             NavigationMessage::Down => {
-                menu.setup_selected = (menu.setup_selected + 1) % 5;
+                menu.setup_selected = (menu.setup_selected + 1) % 6;
             }
             NavigationMessage::Select => {
                 next_state.set(setup_destination(menu.setup_selected));
@@ -195,7 +196,7 @@ pub(crate) fn system_settings_input(
                 return;
             }
             NavigationMessage::Slot(num) => {
-                menu.setup_selected = num.clamp(1, 5).checked_sub(1).unwrap_or(4);
+                menu.setup_selected = num.clamp(1, 6).checked_sub(1).unwrap_or(5);
             }
             _ => {}
         }
@@ -203,7 +204,7 @@ pub(crate) fn system_settings_input(
     // The mouse follows the same selection: hovering highlights, clicking opens.
     let (entered, clicked) = menu_mouse_state(&menu_mouse);
     if let Some(option) = entered.or(clicked) {
-        menu.setup_selected = option.min(4);
+        menu.setup_selected = option.min(5);
     }
     if clicked.is_some() {
         next_state.set(setup_destination(menu.setup_selected));
@@ -236,13 +237,15 @@ pub(crate) fn system_settings_display(
         {} [2] TUNER\n\
         {} [3] LATENCY CALIBRATION\n\
         {} [4] RECORDING\n\
-        {} [5] BACK\n\n\
+        {} [5] WATERFALL\n\
+        {} [6] BACK\n\n\
         Up/Down: navigate     Enter: open     Esc: home",
         marker(0),
         marker(1),
         marker(2),
         marker(3),
         marker(4),
+        marker(5),
     ));
     // /\ AI_CODE /\
 }

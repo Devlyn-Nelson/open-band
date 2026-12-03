@@ -1,6 +1,9 @@
 use crate::*;
 use inlet::InletEvent;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, Mutex};
 
 #[derive(Resource)]
 /// Available devices and current choices in Input Setup.
@@ -657,8 +660,14 @@ pub(crate) fn commit_device_selection(
     let (recording_commands, recording_receiver) = mpsc::channel();
     stream.recording_commands = recording_commands;
     let (stop_sender, stop_receiver) = mpsc::channel();
+    let (diagnostic_sender, diagnostic_receiver) = sync_channel(64);
+    let diagnostics_enabled = Arc::new(AtomicBool::new(false));
+    stream.diagnostics = Mutex::new(diagnostic_receiver);
+    stream.diagnostics_enabled = diagnostics_enabled.clone();
     stream._thread = Some(spawn_instrument_thread(
         stream.sender.clone(),
+        diagnostic_sender,
+        diagnostics_enabled,
         config,
         stream.input_levels.clone(),
         stream.monitor_mixer.clone(),
@@ -1032,7 +1041,10 @@ pub(crate) fn calibration_display(
         |pitch| midi_note_name(NoteData::Pitch(pitch).midi_note()),
     );
     let confidence = format!("{:>6.1}%", calibration.pitch_confidence * 100.0);
-    let noise_floor = format!("{:>6.1}", 20.0 * calibration.noise_floor.max(0.000001).log10());
+    let noise_floor = format!(
+        "{:>6.1}",
+        20.0 * calibration.noise_floor.max(0.000001).log10()
+    );
     let current_noise = format!("{:>6.1}", 20.0 * calibration.level.max(0.000001).log10());
     *text = Text::new(format!(
         "OPEN BAND  //  INPUT CALIBRATION\n\n{}\n\n{}\n\nACTIVE: {}\n\n{}\n\nPlay the selected instrument. Press ENTER when ready.\n\nDETECTOR DIAGNOSTICS\nDetected pitch: {}\nDetected note: {}\nConfidence: {}\nNoise floor: {} dBFS\nSignal level: {} dBFS\nPeak: {}",

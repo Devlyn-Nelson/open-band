@@ -3,6 +3,124 @@ pub(crate) use detector::*;
 
 pub(crate) const LANES: usize = 5;
 
+pub(crate) const LOG_PITCH_MIN_HZ: f32 = 30.0;
+pub(crate) const LOG_PITCH_MAX_HZ: f32 = 1400.0;
+pub(crate) const LOG_PITCH_BIN_COUNT: usize = 200;
+
+/// Magnitudes for one complete detector window on a fixed log-pitch grid.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpectrumFrame {
+    pub(crate) slot: usize,
+    pub(crate) sample_rate: f32,
+    pub(crate) bins: Vec<f32>,
+}
+
+/// Internal state captured by one of the instrument detector implementations.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DetectorSnapshot {
+    Mono(MonoSnapshot),
+    Poly(PolySnapshot),
+    Bass(BassSnapshot),
+}
+
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MonoSnapshot {
+    pub(crate) level: f32,
+    pub(crate) average: f32,
+    pub(crate) noise_floor: f32,
+    pub(crate) yin_pitch_hz: Option<f32>,
+    pub(crate) yin_confidence: f32,
+    pub(crate) pending_pitch_hz: Option<f32>,
+    pub(crate) pending_count: usize,
+    pub(crate) active_pitch_hz: Option<f32>,
+}
+
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PolySnapshot {
+    pub(crate) level: f32,
+    pub(crate) noise_floor: f32,
+    pub(crate) peak_threshold: f32,
+    pub(crate) peaks: Vec<(f32, f32)>,
+    pub(crate) tracks: Vec<(f32, f32, usize)>,
+}
+
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BassSnapshot {
+    pub(crate) mono: MonoSnapshot,
+    pub(crate) level: f32,
+    pub(crate) per_string: Vec<(f32, f32, f32, f32)>,
+    pub(crate) active_lane: Option<usize>,
+    pub(crate) pending_lane: Option<usize>,
+    pub(crate) pending_count: usize,
+}
+
+/// Diagnostic frame combining the spectrum and detector internals for a single slot.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DiagnosticFrame {
+    pub(crate) slot: usize,
+    pub(crate) spectrum: SpectrumFrame,
+    pub(crate) snapshot: DetectorSnapshot,
+}
+
+/// Converts a fixed log-pitch bin index into its frequency in Hz.
+///
+/// AI_CODE
+pub(crate) fn bin_to_hz(bin: usize, bin_count: usize) -> f32 {
+    if bin_count <= 1 {
+        return LOG_PITCH_MIN_HZ;
+    }
+    let position = (bin as f32 / (bin_count - 1) as f32).clamp(0.0, 1.0);
+    LOG_PITCH_MIN_HZ * (LOG_PITCH_MAX_HZ / LOG_PITCH_MIN_HZ).powf(position)
+}
+
+/// Converts a frequency to the nearest fixed log-pitch bin.
+///
+/// AI_CODE
+pub(crate) fn hz_to_bin(frequency_hz: f32, bin_count: usize) -> usize {
+    if bin_count <= 1 {
+        return 0;
+    }
+    let normalized = ((frequency_hz / LOG_PITCH_MIN_HZ).ln()
+        / (LOG_PITCH_MAX_HZ / LOG_PITCH_MIN_HZ).ln())
+    .clamp(0.0, 1.0);
+    (normalized * (bin_count - 1) as f32).round() as usize
+}
+
+/// Resamples linear FFT magnitudes onto a fixed 30 Hz to 1400 Hz log-pitch grid.
+///
+/// AI_CODE
+pub(crate) fn log_pitch_bins(magnitudes: &[f32], sample_rate: f32, fft_size: usize) -> Vec<f32> {
+    if magnitudes.is_empty() || sample_rate <= 0.0 || fft_size <= 1 {
+        return vec![0.0; LOG_PITCH_BIN_COUNT];
+    }
+    (0..LOG_PITCH_BIN_COUNT)
+        .map(|bin| {
+            let frequency = bin_to_hz(bin, LOG_PITCH_BIN_COUNT);
+            let position = frequency * fft_size as f32 / sample_rate;
+            let lower = position.floor() as usize;
+            let upper = position
+                .ceil()
+                .min(magnitudes.len().saturating_sub(1) as f32) as usize;
+            let lower = lower.min(magnitudes.len().saturating_sub(1));
+            if lower == upper {
+                magnitudes[lower]
+            } else {
+                let fraction = position - lower as f32;
+                magnitudes[lower] * (1.0 - fraction) + magnitudes[upper] * fraction
+            }
+        })
+        .collect()
+}
+
 use super::InstrumentKind;
 #[cfg(test)]
 use std::f32::consts::TAU;
@@ -66,6 +184,31 @@ fn note_data_converts_pitch_to_nearest_midi_note() {
     assert_eq!(NoteData::Pitch(466.16).midi_note(), 70);
     assert!((NoteData::Midi(69).pitch_note() - 440.0).abs() < 0.001);
     assert_eq!(NoteData::Pitch(123.45).pitch_note(), 123.45);
+}
+
+#[test]
+/// Keeps log-pitch binning monotonic and places a 110 Hz sine on the A2 row.
+fn log_pitch_binning_is_monotonic_and_finds_a2() {
+    let sample_rate = 44_100.0;
+    let samples = (0..4096)
+        .map(|index| (TAU * 110.0 * index as f32 / sample_rate).sin())
+        .collect::<Vec<_>>();
+    let (fft_size, magnitudes) = magnitude_spectrum(&samples, sample_rate);
+    let bins = log_pitch_bins(&magnitudes, sample_rate, fft_size);
+    assert_eq!(bins.len(), LOG_PITCH_BIN_COUNT);
+    assert!(bin_to_hz(1, LOG_PITCH_BIN_COUNT) > bin_to_hz(0, LOG_PITCH_BIN_COUNT));
+    assert!(bin_to_hz(LOG_PITCH_BIN_COUNT - 1, LOG_PITCH_BIN_COUNT) > 1399.0);
+    let peak_bin = bins
+        .iter()
+        .enumerate()
+        .max_by(|(_, left), (_, right)| left.total_cmp(right))
+        .map(|(bin, _)| bin)
+        .expect("the sine should produce a spectrum peak");
+    assert!(
+        (bin_to_hz(peak_bin, LOG_PITCH_BIN_COUNT) - 110.0).abs() < 8.0,
+        "peak bin frequency: {}",
+        bin_to_hz(peak_bin, LOG_PITCH_BIN_COUNT)
+    );
 }
 
 #[derive(Clone, Copy, Debug)]

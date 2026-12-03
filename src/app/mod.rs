@@ -22,8 +22,12 @@ pub(crate) fn run() {
     let (recording_commands, recording_receiver) = mpsc::channel();
     let recording_status = RecordingStatusHandle::new();
     let (stop_sender, stop_receiver) = mpsc::channel();
+    let (diagnostic_sender, diagnostic_receiver) = std::sync::mpsc::sync_channel(64);
+    let diagnostics_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let input_thread = spawn_instrument_thread(
         sender.clone(),
+        diagnostic_sender,
+        diagnostics_enabled.clone(),
         input_config_from_settings(&settings),
         input_levels.clone(),
         monitor_mixer.clone(),
@@ -44,6 +48,8 @@ pub(crate) fn run() {
         .insert_resource(InstrumentStream {
             sender,
             events: Mutex::new(receiver),
+            diagnostics: Mutex::new(diagnostic_receiver),
+            diagnostics_enabled,
             input_levels,
             monitor_mixer,
             recording_commands,
@@ -178,6 +184,20 @@ pub(crate) fn run() {
             chart_review_display.run_if(in_state(AppState::ChartReview)),
         )
         .add_systems(OnExit(AppState::ChartReview), cleanup_chart_review)
+        // \/ AI_CODE \/
+        .add_systems(OnEnter(AppState::Waterfall), setup_waterfall)
+        .add_systems(
+            Update,
+            (
+                waterfall_input,
+                receive_waterfall_data,
+                paint_waterfall,
+                waterfall_text_display,
+            )
+                .run_if(in_state(AppState::Waterfall)),
+        )
+        .add_systems(OnExit(AppState::Waterfall), cleanup_waterfall)
+        // /\ AI_CODE \/
         .add_systems(OnEnter(AppState::Gameplay), setup_gameplay)
         .add_systems(
             Update,

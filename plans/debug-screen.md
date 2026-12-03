@@ -1,7 +1,21 @@
-# Waterfall diagnostic screen — plan
+# Waterfall debug screen — plan
 
-Replaces the Live Session screen (`AppState::Gameplay`, `src/screens/live/`) as the main
-diagnostic screen. Three vertical columns, one instrument slot at a time:
+Adds a new Waterfall diagnostic page to the Settings menu. It is separate from Live
+Session (`AppState::Gameplay`, `src/screens/live/`) and does not replace or remove that
+screen. The page uses three vertical columns, with one instrument slot at a time:
+
+## Implementation status
+- [x] Phase 1 — Diagnostic data model
+- [x] Phase 2 — Worker plumbing
+- [x] Phase 3 — Waterfall screen
+- [ ] Phase 4 — Live Session and shared UI integration
+- [ ] Phase 5 — Tests and documentation
+
+Phases 1–3 are implemented. Phase 1 added the spectrum/snapshot frame model and FFT
+helpers, Phase 2 added the bounded worker-to-Bevy diagnostic channel, and Phase 3 added
+the Settings-page Waterfall UI. Validation currently passes `cargo test` with 184 tests
+passing, 0 failing, and 2 ignored; focused Waterfall bookkeeping and initial app startup
+have also been verified.
 
 | Left (≈25%)              | Center (≈50%)                          | Right (≈25%)                       |
 |--------------------------|----------------------------------------|------------------------------------|
@@ -11,8 +25,12 @@ diagnostic screen. Three vertical columns, one instrument slot at a time:
 | energy ratios, …)        |                                        |                                    |
 
 ## Decisions (confirmed)
-- Live Session is removed entirely; Waterfall takes Home menu slot `[1]`.
-- One slot at a time; `Left`/`Right` cycles slots, `Esc` returns Home.
+- Live Session remains on the Home menu and keeps `AppState::Gameplay`.
+- The Waterfall opens from Settings as a new `[5] WATERFALL` option.
+- Waterfall navigation uses `Left`/`Right` to cycle slots and `Esc` to return to Settings.
+- The existing `[6] BACK` option remains in the Settings menu.
+- The Waterfall page should reuse the Settings menu's existing navigation and mouse-hover
+  conventions where practical, including keyboard number shortcuts and the shared menu styling.
 - Log/semitone pitch axis (~30–1400 Hz), labeled with note names + the slot's open strings.
 - Worker computes diagnostics only while the Waterfall is open (shared `AtomicBool`).
 
@@ -52,7 +70,12 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
   `src/screens/settings/mod.rs`).
 
 ## Phase 3 — Waterfall screen (`src/screens/waterfall/mod.rs`, new)
-- `AppState::Gameplay` → `AppState::Waterfall` (`src/app/state.rs`), Home entry `[1] WATERFALL`.
+- Add `AppState::Waterfall` to `src/app/state.rs`.
+- Add `[5] WATERFALL` to the Settings menu in `src/screens/home.rs`.
+- Add `AppState::Waterfall` to `setup_destination()`; add registration for the page in
+  `src/app/mod.rs`.
+- Back from the page returns to `AppState::Settings`, not Home.
+- Settings menu `Back` and mouse navigation continue to resolve to Home.
 - Resources (screen-owned):
   - `WaterfallView { slot: usize, history: VecDeque<Vec<f32>> (≈ 10 s of rows), last_snapshot, active_notes: HashMap<note key, ActiveNote{pitch_hz, started, duration, strength}>, event_log: VecDeque<String> }`.
   - `WaterfallImage(Handle<Image>)` — a `width = bin count`, `height = history rows` RGBA texture.
@@ -61,7 +84,7 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
     center `ImageNode` (+ an absolute-positioned x-axis label row), right `Text`. Set
     `diagnostics_enabled = true`; drain stale frames.
   - `waterfall_input`: `NavigationMessage::Left/Right` cycle through configured slots
-    (clearing history), `Back` → Home.
+    (clearing history), `Back` → Settings.
   - `receive_waterfall_data`: drain `InstrumentEvent`s (update active notes / sustain /
     end + event log; filter by selected slot) and `DiagnosticFrame`s (push rows, keep latest snapshot).
   - `paint_waterfall`: write history into the image, newest row at the top; map magnitude
@@ -75,12 +98,21 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
   instrument navigation is wanted here. Caution: that system drains the shared event channel, which
   would compete with `receive_waterfall_data` — recommended to leave Waterfall out of that list.
 
-## Phase 4 — Remove Live Session
+## Phase 4 — Live Session and shared UI integration
+- Keep `src/screens/live/`, `Score`, `DebugInputData`, `FallingNote`, F3 debug window,
+  and `A S D F G` keyboard lanes intact until separately redesigned or removed.
+- Live Session continues to be registered under `AppState::Gameplay` and remains reachable
+  from the Home menu.
 - Move `lane_color` / `instrument_color` to a shared place (e.g. `src/screens/mod.rs` or a
-  small `src/screens/palette.rs`) — they are used by the Tuner (`settings/mod.rs`) and Songs.
-- Delete `src/screens/live/`, `Score`, `DebugInputData`, `FallingNote`, F3 debug window,
-  `A S D F G` keyboard lanes, and their registrations in `src/app/mod.rs`.
-- `bass_debug_details` logic (string / note name breakdown) moves into the waterfall left panel.
+  small `src/screens/palette.rs`) only if both the Tuner, Songs, and Waterfall benefit from
+  reuse; do not otherwise alter Live Session behavior.
+- `bass_debug_details` logic (string / note name breakdown) should be reused or factored
+  into a shared helper, then presented in the waterfall left panel.
+- Keep the Settings menu screen count synchronized:
+  - Add the Waterfall option before Back.
+  - Use six menu entries total: Input Setup, Tuner, Latency Calibration, Recording,
+    Waterfall, and Back.
+  - Update keyboard slots, modulo navigation, mouse hit regions, and selection rendering.
 
 ## Phase 5 — Tests, docs
 - Unit tests (`src/tests.rs`):
@@ -89,10 +121,10 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
   - `AudioDetector::diagnostics()` returns the right snapshot variant per profile, and a
     per-string `Bass` snapshot shows the plucked string with the highest ratio.
   - Active-note bookkeeping (Start → Sustain → End) as a pure function.
-- `README.md`: replace the Live Session / F3 / A-S-D-F-G sections with the Waterfall controls and panels;
-  fix Home menu description.
-- `AGENTS.md`: replace `src/screens/live/mod.rs` entry with `src/screens/waterfall/mod.rs`; note the
-  diagnostic channel in the Runtime Flow diagram.
+- `README.md`: document the Waterfall in the Settings menu and retain the existing Live
+  Session/F3/A-S-D-F-G documentation. Add the Waterfall controls and panel descriptions.
+- `AGENTS.md`: add `src/screens/waterfall/mod.rs` alongside `src/screens/live/mod.rs` and
+  note the diagnostic channel in the Runtime Flow diagram.
 - Validate: `cargo test`, then `cargo run` and check with a live instrument and with
   `BAND_HERO_RECORDING=tests/recordings/<file>.wav`.
 

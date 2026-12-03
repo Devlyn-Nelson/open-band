@@ -1,6 +1,6 @@
 pub(crate) const RECORDING_ENVIRONMENT_VARIABLE: &str = "BAND_HERO_RECORDING";
 
-use crate::audio::NoteData;
+use crate::audio::{DetectorSnapshot, DiagnosticFrame, NoteData};
 use crate::{
     AudioDetector, Instrument, InstrumentEvent, InstrumentKind, InstrumentSlot, Kit, LANES,
     NotePhase,
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 pub(crate) struct InstrumentStream {
     pub(crate) sender: Sender<InstrumentEvent>,
     pub(crate) events: Mutex<Receiver<InstrumentEvent>>,
+    pub(crate) diagnostics: Mutex<Receiver<DiagnosticFrame>>,
+    pub(crate) diagnostics_enabled: Arc<AtomicBool>,
     pub(crate) input_levels: InputLevels,
     pub(crate) monitor_mixer: MonitorMixer,
     pub(crate) recording_commands: Sender<RecordingCommand>,
@@ -385,6 +387,8 @@ type WavRecorder = hound::WavWriter<BufWriter<File>>;
 /// AI_CODE
 pub(crate) fn spawn_instrument_thread(
     sender: Sender<InstrumentEvent>,
+    diagnostic_sender: SyncSender<DiagnosticFrame>,
+    diagnostics_enabled: Arc<AtomicBool>,
     config: InputConfig,
     input_levels: InputLevels,
     monitor_mixer: MonitorMixer,
@@ -401,7 +405,15 @@ pub(crate) fn spawn_instrument_thread(
                 .position(|slot| slot.kind == InstrumentKind::Strings)
                 .map(|index| (index, config.slots[index].clone()))
                 .unwrap_or((0, InstrumentSlot::default_for(InstrumentKind::Strings)));
-            run_recording_input(&path, slot.0, &slot.1, sender, stop_receiver);
+            run_recording_input(
+                &path,
+                slot.0,
+                &slot.1,
+                sender,
+                diagnostic_sender,
+                diagnostics_enabled,
+                stop_receiver,
+            );
             return;
         }
 
@@ -518,8 +530,30 @@ pub(crate) fn spawn_instrument_thread(
                             input.instrument,
                             &sender,
                         );
-                        let (detected_pitch_hz, pitch_confidence, noise_floor, _) =
-                            input.detector.diagnostics();
+                        if diagnostics_enabled.load(Ordering::Acquire) {
+                            if let Some(frame) =
+                                input.detector.diagnostic_frame(input.instrument.slot)
+                            {
+                                let _ = diagnostic_sender.try_send(frame);
+                            }
+                        }
+                        let (detected_pitch_hz, pitch_confidence, noise_floor) =
+                            match input.detector.diagnostics() {
+                                Some(DetectorSnapshot::Mono(snapshot)) => (
+                                    snapshot.yin_pitch_hz,
+                                    snapshot.yin_confidence,
+                                    snapshot.noise_floor,
+                                ),
+                                Some(DetectorSnapshot::Bass(snapshot)) => (
+                                    snapshot.mono.yin_pitch_hz,
+                                    snapshot.mono.yin_confidence,
+                                    snapshot.mono.noise_floor,
+                                ),
+                                Some(DetectorSnapshot::Poly(snapshot)) => {
+                                    (None, 0.0, snapshot.noise_floor)
+                                }
+                                None => (None, 0.0, 0.0),
+                            };
                         input_levels.update(
                             input.instrument.slot,
                             rms,
@@ -898,6 +932,8 @@ fn run_recording_input(
     slot_index: usize,
     slot: &InstrumentSlot,
     sender: Sender<InstrumentEvent>,
+    diagnostic_sender: SyncSender<DiagnosticFrame>,
+    diagnostics_enabled: Arc<AtomicBool>,
     stop_receiver: Receiver<()>,
 ) {
     let open_frequencies = slot.open_frequencies();
@@ -925,6 +961,11 @@ fn run_recording_input(
                 instrument,
                 &sender,
             );
+            if diagnostics_enabled.load(Ordering::Acquire) {
+                if let Some(frame) = detector.diagnostic_frame(slot_index) {
+                    let _ = diagnostic_sender.try_send(frame);
+                }
+            }
         }
         Ok(())
     })();

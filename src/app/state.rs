@@ -19,5 +19,8 @@ pub(crate) enum AppState {
     ChartGameplay,
     ChartReview,
     Gameplay,
+    // \/ AI_CODE \/
+    Waterfall,
+    // /\ AI_CODE /\
     Editor,
 }

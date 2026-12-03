@@ -9,6 +9,10 @@ pub(crate) struct PolyphonicAudioDetector {
     processed_samples: usize,
     noise_floor: f32,
     samples: Vec<f32>,
+    last_window: Vec<f32>,
+    last_level: f32,
+    peak_threshold: f32,
+    last_peaks: Vec<(f32, f32)>,
     tracks: Vec<PolyphonicTrack>,
 }
 
@@ -29,6 +33,10 @@ impl PolyphonicAudioDetector {
             processed_samples: 0,
             noise_floor: 0.0,
             samples: Vec::new(),
+            last_window: Vec::new(),
+            last_level: 0.0,
+            peak_threshold: 0.008,
+            last_peaks: Vec::new(),
             tracks: Vec::new(),
         }
     }
@@ -42,15 +50,15 @@ impl PolyphonicAudioDetector {
         let window = self.samples[..4096].to_vec();
         self.samples.drain(..2048);
         self.processed_samples += 2048;
+        self.last_window = window.clone();
 
         let level =
             (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt();
+        self.last_level = level;
         self.noise_floor = self.noise_floor * 0.995 + level * 0.005;
-        let mut peaks = spectral_peaks(
-            &window,
-            self.sample_rate,
-            (self.noise_floor * 2.5).max(0.008),
-        );
+        self.peak_threshold = (self.noise_floor * 2.5).max(0.008);
+        let mut peaks = spectral_peaks(&window, self.sample_rate, self.peak_threshold);
+        self.last_peaks = peaks.clone();
         peaks.retain(|(pitch, _)| *pitch <= self.max_pitch_hz);
         let mut events = Vec::new();
         let mut matched = vec![false; self.tracks.len()];
@@ -126,33 +134,20 @@ impl PolyphonicAudioDetector {
 
 /// AI_CODE
 fn spectral_peaks(samples: &[f32], sample_rate: f32, threshold: f32) -> Vec<(f32, f32)> {
-    let fft_size = samples.len().next_power_of_two() * 4;
-    let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft_forward(fft_size);
-    let mut spectrum = samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            let window = 0.5
-                * (1.0 - (std::f32::consts::TAU * index as f32 / (samples.len() - 1) as f32).cos());
-            Complex::new(sample * window, 0.0)
-        })
-        .chain(std::iter::repeat(Complex::new(0.0, 0.0)).take(fft_size - samples.len()))
-        .collect::<Vec<_>>();
-    fft.process(&mut spectrum);
+    let (fft_size, magnitudes) = magnitude_spectrum(samples, sample_rate);
     let minimum_bin = (30.0 * fft_size as f32 / sample_rate).ceil() as usize;
     let maximum_bin = (1400.0 * fft_size as f32 / sample_rate)
         .floor()
         .min((fft_size / 2 - 1) as f32) as usize;
-    let magnitudes = (minimum_bin..=maximum_bin)
-        .map(|bin| spectrum[bin].norm() / samples.len() as f32 * 2.0)
+    let ranged_magnitudes = (minimum_bin..=maximum_bin)
+        .map(|bin| magnitudes[bin])
         .collect::<Vec<_>>();
-    let mut peaks = (1..magnitudes.len().saturating_sub(1))
+    let mut peaks = (1..ranged_magnitudes.len().saturating_sub(1))
         .filter_map(|offset| {
-            let magnitude = magnitudes[offset];
+            let magnitude = ranged_magnitudes[offset];
             (magnitude > threshold
-                && magnitude >= magnitudes[offset - 1]
-                && magnitude >= magnitudes[offset + 1])
+                && magnitude >= ranged_magnitudes[offset - 1]
+                && magnitude >= ranged_magnitudes[offset + 1])
                 .then_some((minimum_bin + offset, magnitude))
         })
         .collect::<Vec<_>>();
@@ -167,6 +162,35 @@ fn spectral_peaks(samples: &[f32], sample_rate: f32, threshold: f32) -> Vec<(f32
             )
         })
         .collect()
+}
+
+/// Computes normalized windowed FFT magnitudes for a detector window.
+///
+/// AI_CODE
+pub(crate) fn magnitude_spectrum(samples: &[f32], sample_rate: f32) -> (usize, Vec<f32>) {
+    if samples.is_empty() || sample_rate <= 0.0 {
+        return (1, vec![0.0]);
+    }
+    let fft_size = samples.len().next_power_of_two() * 4;
+    let mut planner = FftPlanner::new();
+    let fft = planner.plan_fft_forward(fft_size);
+    let mut spectrum = samples
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| {
+            let taper = 0.5
+                * (1.0
+                    - (std::f32::consts::TAU * index as f32 / (samples.len() - 1).max(1) as f32)
+                        .cos());
+            Complex::new(sample * taper, 0.0)
+        })
+        .chain(std::iter::repeat(Complex::new(0.0, 0.0)).take(fft_size - samples.len()))
+        .collect::<Vec<_>>();
+    fft.process(&mut spectrum);
+    let magnitudes = (0..=fft_size / 2)
+        .map(|bin| spectrum[bin].norm() / samples.len() as f32 * 2.0)
+        .collect();
+    (fft_size, magnitudes)
 }
 
 #[test]
@@ -203,6 +227,58 @@ fn polyphonic_detector_tracks_chord_duration() {
             .iter()
             .any(|event| { event.phase == NotePhase::End && event.duration_secs > 0.0 })
     );
+}
+
+#[test]
+/// Reports the correct framework-independent snapshot variant for each detector.
+/// AI_CODE
+fn detector_diagnostics_report_variant_and_bass_string_ratio() {
+    let sample_rate = 44_100.0;
+    let mono = (0..4096).map(|index| 0.08 * (TAU * 110.0 * index as f32 / sample_rate).sin());
+    let mut mono_detector = AudioDetector::new(
+        InstrumentKind::Voice,
+        &[],
+        DetectorProfile::PerString,
+        sample_rate,
+    );
+    mono_detector.detect(mono);
+    assert!(matches!(
+        mono_detector.diagnostics(),
+        Some(DetectorSnapshot::Mono(_))
+    ));
+
+    let poly_detector = AudioDetector::new(
+        InstrumentKind::Strings,
+        &[],
+        DetectorProfile::Polyphonic,
+        sample_rate,
+    );
+    assert!(matches!(
+        poly_detector.diagnostics(),
+        Some(DetectorSnapshot::Poly(_))
+    ));
+
+    let mut bass_detector = AudioDetector::new(
+        InstrumentKind::Strings,
+        &[41.20, 55.0, 73.42],
+        DetectorProfile::PerString,
+        sample_rate,
+    );
+    bass_detector
+        .detect((0..4096).map(|index| 0.08 * (TAU * 55.0 * index as f32 / sample_rate).sin()));
+    let snapshot = bass_detector
+        .diagnostics()
+        .expect("bass detector should produce diagnostics");
+    let DetectorSnapshot::Bass(bass) = snapshot else {
+        panic!("per-string detector should produce a bass snapshot");
+    };
+    let highest_ratio = bass
+        .per_string
+        .iter()
+        .max_by(|left, right| left.3.total_cmp(&right.3))
+        .map(|(target_hz, _, _, _)| *target_hz)
+        .expect("bass snapshot should include string ratios");
+    assert!((highest_ratio - 55.0).abs() < 1.0);
 }
 
 #[test]
@@ -286,34 +362,86 @@ impl AudioDetector {
     }
 
     /// AI_CODE
-    pub(crate) fn diagnostics(&self) -> (Option<f32>, f32, f32, f32) {
+    pub(crate) fn diagnostics(&self) -> Option<DetectorSnapshot> {
         match &self.0 {
-            AudioDetectorKind::Mono(detector) => (
-                detector.last_estimated_pitch_hz,
-                detector.last_pitch_confidence,
-                detector.noise_floor,
-                detector.last_level,
-            ),
-            AudioDetectorKind::Bass(detector) => (
-                detector.mono.last_estimated_pitch_hz,
-                detector.mono.last_pitch_confidence,
-                detector.mono.noise_floor,
-                detector.mono.last_level,
-            ),
-            AudioDetectorKind::Poly(detector) => (
-                None,
-                0.0,
-                detector.noise_floor,
-                detector
-                    .samples
+            AudioDetectorKind::Mono(detector) => {
+                Some(DetectorSnapshot::Mono(mono_snapshot(detector)))
+            }
+            AudioDetectorKind::Bass(detector) => {
+                let mono = mono_snapshot(&detector.mono);
+                let per_string = detector
+                    .strings_detector
+                    .targets
                     .iter()
-                    .take(4096)
-                    .map(|sample| sample * sample)
-                    .sum::<f32>()
-                    .sqrt()
-                    / 4096.0_f32.sqrt(),
-            ),
+                    .zip(&detector.strings_detector.last_energies)
+                    .zip(&detector.strings_detector.baseline)
+                    .map(|((target_hz, energy), baseline)| {
+                        (*target_hz, *energy, *baseline, *energy / baseline.max(1e-6))
+                    })
+                    .collect();
+                Some(DetectorSnapshot::Bass(BassSnapshot {
+                    mono,
+                    level: detector.strings_detector.last_level,
+                    per_string,
+                    active_lane: detector.strings_detector.active_lane,
+                    pending_lane: detector.strings_detector.pending_lane,
+                    pending_count: detector.strings_detector.pending_count,
+                }))
+            }
+            AudioDetectorKind::Poly(detector) => Some(DetectorSnapshot::Poly(PolySnapshot {
+                level: detector.last_level,
+                noise_floor: detector.noise_floor,
+                peak_threshold: detector.peak_threshold,
+                peaks: detector.last_peaks.clone(),
+                tracks: detector
+                    .tracks
+                    .iter()
+                    .map(|track| (track.pitch_hz, track.strength, track.missed_windows))
+                    .collect(),
+            })),
         }
+    }
+
+    /// Builds a complete diagnostic frame for the requested input slot.
+    ///
+    /// AI_CODE
+    pub(crate) fn diagnostic_frame(&self, slot: usize) -> Option<DiagnosticFrame> {
+        let snapshot = self.diagnostics()?;
+        let (sample_rate, window) = match &self.0 {
+            AudioDetectorKind::Mono(detector) => (detector.sample_rate, &detector.last_window),
+            AudioDetectorKind::Poly(detector) => (detector.sample_rate, &detector.last_window),
+            AudioDetectorKind::Bass(detector) => (
+                detector.mono.sample_rate,
+                &detector.strings_detector.last_window,
+            ),
+        };
+        let (fft_size, magnitudes) = magnitude_spectrum(window, sample_rate);
+        let bins = log_pitch_bins(&magnitudes, sample_rate, fft_size);
+        Some(DiagnosticFrame {
+            slot,
+            spectrum: SpectrumFrame {
+                slot,
+                sample_rate,
+                bins,
+            },
+            snapshot,
+        })
+    }
+}
+
+/// Converts mono detector internals into the framework-independent snapshot model.
+///
+/// AI_CODE
+fn mono_snapshot(detector: &AudioOnsetDetector) -> MonoSnapshot {
+    MonoSnapshot {
+        level: detector.last_level,
+        average: detector.average,
+        noise_floor: detector.noise_floor,
+        yin_pitch_hz: detector.last_estimated_pitch_hz,
+        yin_confidence: detector.last_pitch_confidence,
+        pending_pitch_hz: detector.pending_pitch_hz,
+        pending_count: detector.pending_pitch_count,
+        active_pitch_hz: detector.active_pitch_hz,
     }
 }
 
@@ -362,8 +490,11 @@ struct BassStringDetector {
     sample_rate: f32,
     targets: Vec<f32>,
     samples: Vec<f32>,
+    last_window: Vec<f32>,
     processed_samples: usize,
     baseline: Vec<f32>,
+    last_energies: Vec<f32>,
+    last_level: f32,
     active_lane: Option<usize>,
     pending_lane: Option<usize>,
     pending_count: usize,
@@ -379,8 +510,11 @@ impl BassStringDetector {
             sample_rate,
             targets,
             samples: Vec::new(),
+            last_window: Vec::new(),
             processed_samples: 0,
             baseline: vec![0.0; count],
+            last_energies: vec![0.0; count],
+            last_level: 0.0,
             active_lane: None,
             pending_lane: None,
             pending_count: 0,
@@ -397,9 +531,11 @@ impl BassStringDetector {
         let window = self.samples[..4096].to_vec();
         self.samples.drain(..2048);
         self.processed_samples += 2048;
+        self.last_window = window.clone();
 
         let level =
             (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt();
+        self.last_level = level;
         let energies = self
             .targets
             .iter()
@@ -407,6 +543,7 @@ impl BassStringDetector {
                 harmonic_energy(&window, self.sample_rate, *frequency) / window.len() as f32
             })
             .collect::<Vec<_>>();
+        self.last_energies = energies.clone();
         for (baseline, energy) in self.baseline.iter_mut().zip(&energies) {
             if *energy < *baseline {
                 *baseline = *baseline * 0.9 + *energy * 0.1;
@@ -512,6 +649,7 @@ pub(crate) struct AudioOnsetDetector {
     pub(crate) pending_pitch_count: usize,
     pub(crate) sample_rate: f32,
     pub(crate) samples: Vec<f32>,
+    pub(crate) last_window: Vec<f32>,
     pub(crate) last_level: f32,
     pub(crate) last_pitch_confident: bool,
     pub(crate) active_pitch_hz: Option<f32>,
@@ -533,6 +671,7 @@ impl AudioOnsetDetector {
         let window = self.samples[..4096].to_vec();
         self.samples.drain(..2048);
         self.processed_samples += 2048;
+        self.last_window = window.clone();
         let level =
             (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt();
         self.last_level = level;
