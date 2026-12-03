@@ -19,10 +19,13 @@ passing, 0 failing, and 2 ignored; focused Waterfall bookkeeping and initial app
 have also been verified.
 
 Subsequent display improvements are complete: historical rows retain their original
-noise-floor reference, and a **Display noise floor** button switches the entire history
-to a fixed -60 to 0 dB magnitude scale. This is display-only, leaves detection unchanged,
-and resets to ON on each visit. The latest full regression run passed 189 tests with
-0 failures and 2 ignored; toggle/rendering behavior is regression-tested and application
+noise-floor reference, and a **Noise floor** button switches the entire history
+to a fixed -60 to 0 dB magnitude scale. The button now also disables the detectors'
+adaptive noise-floor tracking through a shared worker flag, leaving only the fixed
+minimum thresholds active while OFF; the choice persists across screen visits and
+worker restarts for the lifetime of the app. The latest full regression run passed
+190 tests with 0 failures and 2 ignored; toggle/rendering behavior is
+regression-tested and application
 startup was checked, but interactive Waterfall validation remains outstanding.
 Editor activation handlers are now attached only to their own buttons; the Waterfall
 toggle regression also runs with editor controls present but no editor document, covering
@@ -101,7 +104,7 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
     end + event log; filter by selected slot) and `DiagnosticFrame`s (push rows, keep latest snapshot).
   - `paint_waterfall`: write history into the image, newest row at the top; map magnitude
     → color with a dB scale relative to each row's original noise floor (dark blue → yellow
-    → white), or a fixed reference when **Display noise floor** is OFF.
+    → white), or a fixed reference when **Noise floor** is OFF.
     Rewrite when new rows arrive, history clears, or the display toggle changes.
   - `waterfall_text_display`: render left (snapshot) and right (active notes + sustain + recent log).
   - `cleanup_waterfall` (OnExit): despawn, `diagnostics_enabled = false`, drop resources.
@@ -144,15 +147,18 @@ diagnostic stream. Keep the callback → worker → Bevy boundary: DSP stays on 
 ## Phase 6 — Raw-input views and detector bypass controls (planned)
 
 The existing spectrum is captured before note gating, but still uses a windowed FFT
-and log-pitch resampling. Turning off the display noise-floor reference does not bypass
-detector thresholds or expose raw waveform samples.
+and log-pitch resampling. The Waterfall **Noise floor** button now bypasses the
+detectors' adaptive noise-floor tracking (holding it at zero), but minimum-level/peak
+thresholds, pitch-confidence rejection, and onset debouncing remain active, and raw
+waveform samples are still not exposed.
 
 - [ ] **Raw waveform view:** show pre-detector audio samples, with signal level and
   clipping indicators, to inspect hum, distortion, and input amplitude without pitch
   estimation or log-frequency resampling. Publish bounded, downsampled display data
   from the worker; do not move audio processing into Bevy or the device callback.
-- [ ] **Detector amplitude-gate bypass:** separately bypass adaptive noise-floor and
-  minimum-level/peak thresholds for the selected detector. Expose which gates apply to
+- [ ] **Detector amplitude-gate bypass:** adaptive noise-floor bypass is implemented via
+  the Waterfall **Noise floor** button and a shared worker flag; a separate bypass for
+  minimum-level/peak thresholds remains open. Expose which gates apply to
   each profile so quiet-signal tests do not leave an undocumented threshold active.
 - [ ] **Pitch-confidence bypass:** expose otherwise rejected pitch estimates alongside
   their confidence, with an explicit option to bypass confidence rejection for diagnostic
@@ -163,7 +169,7 @@ detector thresholds or expose raw waveform samples.
   than emitting malformed events.
 
 ### Safety, lifecycle, and validation
-- Keep these controls independent from the display-only noise-floor toggle. Clearly
+- Keep future bypass controls clearly distinguished from the noise-floor toggle. Clearly
   distinguish raw samples, spectrum magnitudes, candidate estimates, and accepted notes.
 - Bypass controls are temporary, selected-slot, Waterfall-only settings, not persisted
   configuration. Show active bypasses prominently; restore normal detection on screen exit

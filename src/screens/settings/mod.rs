@@ -723,6 +723,8 @@ pub(crate) fn commit_device_selection(
         stream.sender.clone(),
         diagnostic_sender,
         diagnostics_enabled,
+        // Keep the current noise-floor choice across worker restarts. AI_CODE
+        stream.noise_floor_enabled.clone(),
         // \/ AI_CODE \/
         stream.debug_keyboard.clone(),
         // /\ AI_CODE /\

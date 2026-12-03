@@ -24,6 +24,7 @@ pub(crate) fn run() {
     let (stop_sender, stop_receiver) = mpsc::channel();
     let (diagnostic_sender, diagnostic_receiver) = std::sync::mpsc::sync_channel(64);
     let diagnostics_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let noise_floor_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     // \/ AI_CODE \/
     let debug_keyboard = DebugKeyboardNotes::default();
     // /\ AI_CODE /\
@@ -31,6 +32,7 @@ pub(crate) fn run() {
         sender.clone(),
         diagnostic_sender,
         diagnostics_enabled.clone(),
+        noise_floor_enabled.clone(),
         debug_keyboard.clone(),
         input_config_from_settings(&settings),
         input_levels.clone(),
@@ -54,6 +56,7 @@ pub(crate) fn run() {
             events: Mutex::new(receiver),
             diagnostics: Mutex::new(diagnostic_receiver),
             diagnostics_enabled,
+            noise_floor_enabled,
             debug_keyboard: debug_keyboard.clone(),
             input_levels,
             monitor_mixer,

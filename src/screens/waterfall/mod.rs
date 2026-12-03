@@ -87,13 +87,21 @@ pub(crate) struct WaterfallRightText;
 /// AI_CODE
 pub(crate) struct WaterfallAxisText;
 
-/// Display-only noise-floor toggle owned by the Waterfall screen. AI_CODE
+/// Noise-floor toggle owned by the Waterfall screen; controls the detectors'
+/// adaptive noise floor and the display color scale together. AI_CODE
 #[derive(Component)]
 struct WaterfallNoiseFloorButton;
 
-/// Switch the display reference without modifying detector state. AI_CODE
+/// Label for the noise-floor button in its enabled state. AI_CODE
+const NOISE_FLOOR_ON_LABEL: &str = "Noise floor: ON";
+/// Label for the noise-floor button in its disabled state. AI_CODE
+const NOISE_FLOOR_OFF_LABEL: &str = "Noise floor: OFF (detector + fixed scale)";
+
+/// Toggle the detectors' adaptive noise floor and switch the display to a
+/// fixed color scale while it is off. AI_CODE
 fn toggle_waterfall_noise_floor(
     activate: On<Activate>,
+    stream: Res<InstrumentStream>,
     mut view: ResMut<WaterfallView>,
     mut buttons: Query<&mut Text, With<WaterfallNoiseFloorButton>>,
 ) {
@@ -102,10 +110,13 @@ fn toggle_waterfall_noise_floor(
     };
     view.noise_floor_enabled = !view.noise_floor_enabled;
     view.dirty = true;
+    stream
+        .noise_floor_enabled
+        .store(view.noise_floor_enabled, Ordering::Release);
     **text = if view.noise_floor_enabled {
-        "Display noise floor: ON"
+        NOISE_FLOOR_ON_LABEL
     } else {
-        "Display noise floor: OFF (fixed scale)"
+        NOISE_FLOOR_OFF_LABEL
     }
     .into();
 }
@@ -183,6 +194,9 @@ pub(crate) fn setup_waterfall(
 ) {
     let mut view = WaterfallView::default();
     view.slot = view.slot.min(selection.slots.len().saturating_sub(1));
+    // Reflect the worker's current noise-floor state when re-entering the screen. AI_CODE
+    let noise_floor_enabled = stream.noise_floor_enabled.load(Ordering::Acquire);
+    view.noise_floor_enabled = noise_floor_enabled;
     view.dirty = true;
     commands.insert_resource(view);
 
@@ -237,7 +251,11 @@ pub(crate) fn setup_waterfall(
                 ..default()
             },
             BackgroundColor(Color::srgb(0.13, 0.18, 0.19)),
-            Text::new("Display noise floor: ON"),
+            Text::new(if noise_floor_enabled {
+                NOISE_FLOOR_ON_LABEL
+            } else {
+                NOISE_FLOOR_OFF_LABEL
+            }),
             TextFont {
                 font_size: FontSize::Px(14.0),
                 ..default()
@@ -457,7 +475,11 @@ pub(crate) fn paint_waterfall(
     }
     for (row_index, row) in view.history.iter().rev().take(WATERFALL_HEIGHT).enumerate() {
         let reference = if view.noise_floor_enabled {
-            row.noise_floor
+            // Keep the displayed range within 60 dB of the row's strongest bin
+            // so a loud note far above a near-zero noise floor does not clamp
+            // the whole row (including spectral leakage) to white. AI_CODE
+            let peak = row.bins.iter().copied().fold(0.0_f32, f32::max);
+            row.noise_floor.max(peak / 1000.0)
         } else {
             1.0
         };
@@ -673,6 +695,45 @@ pub(crate) fn cleanup_waterfall(
 }
 
 #[test]
+/// A loud bin over a near-zero noise floor caps the row's display range at 60 dB
+/// below the peak, so leakage bins stay dim instead of clamping to white. AI_CODE
+fn waterfall_loud_row_does_not_white_out_leakage_bins() {
+    let mut images = Assets::<Image>::default();
+    let handle = images.add(Image::new(
+        Extent3d {
+            width: WATERFALL_WIDTH as u32,
+            height: WATERFALL_HEIGHT as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        vec![0; WATERFALL_WIDTH * WATERFALL_HEIGHT * 4],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD,
+    ));
+    let mut view = WaterfallView::default();
+    let mut bins = vec![1e-5; WATERFALL_WIDTH];
+    bins[3] = 0.5;
+    view.history.push_back(WaterfallRow {
+        bins,
+        noise_floor: 1e-6,
+    });
+    let mut app = App::new();
+    app.insert_resource(images)
+        .insert_resource(WaterfallImage(handle.clone()))
+        .insert_resource(view)
+        .add_systems(Update, paint_waterfall);
+    app.update();
+    let images = app.world().resource::<Assets<Image>>();
+    let pixels = images.get(&handle).unwrap().data.as_ref().unwrap();
+    // Reference is capped at peak / 1000 (60 dB below the strongest bin).
+    let reference = 0.5 / 1000.0;
+    let white = waterfall_color(0.5, reference);
+    assert_eq!(&pixels[3 * 4..3 * 4 + 4], white);
+    assert_eq!(&pixels[..4], waterfall_color(1e-5, reference));
+    assert_ne!(&pixels[..4], white);
+}
+
+#[test]
 /// History retains its scale; toggling also works with editor buttons but no editor document. AI_CODE
 fn waterfall_history_preserves_original_color_scale() {
     let mut images = Assets::<Image>::default();
@@ -696,6 +757,7 @@ fn waterfall_history_preserves_original_color_scale() {
     app.insert_resource(images)
         .insert_resource(WaterfallImage(handle.clone()))
         .insert_resource(view)
+        .insert_resource(InstrumentStream::test_stub())
         .add_systems(Startup, setup_editor)
         .add_systems(Update, paint_waterfall);
     app.update();
@@ -734,17 +796,21 @@ fn waterfall_history_preserves_original_color_scale() {
 
     let button = app
         .world_mut()
-        .spawn((
-            Text::new("Display noise floor: ON"),
-            WaterfallNoiseFloorButton,
-        ))
+        .spawn((Text::new(NOISE_FLOOR_ON_LABEL), WaterfallNoiseFloorButton))
         .observe(toggle_waterfall_noise_floor)
         .id();
     app.world_mut().trigger(Activate { entity: button });
     assert!(!app.world().resource::<WaterfallView>().noise_floor_enabled);
+    // The toggle must also disable the detectors' shared noise-floor flag. AI_CODE
+    assert!(
+        !app.world()
+            .resource::<InstrumentStream>()
+            .noise_floor_enabled
+            .load(Ordering::Acquire)
+    );
     assert_eq!(
         app.world().entity(button).get::<Text>().unwrap().0,
-        "Display noise floor: OFF (fixed scale)"
+        NOISE_FLOOR_OFF_LABEL
     );
     app.update();
     {
@@ -768,6 +834,12 @@ fn waterfall_history_preserves_original_color_scale() {
     );
     assert_ne!(&pixels[..4], original);
     assert!(app.world().resource::<WaterfallView>().noise_floor_enabled);
+    assert!(
+        app.world()
+            .resource::<InstrumentStream>()
+            .noise_floor_enabled
+            .load(Ordering::Acquire)
+    );
 }
 
 #[test]

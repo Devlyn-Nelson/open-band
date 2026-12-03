@@ -246,6 +246,9 @@ pub(crate) struct InstrumentStream {
     pub(crate) events: Mutex<Receiver<InstrumentEvent>>,
     pub(crate) diagnostics: Mutex<Receiver<DiagnosticFrame>>,
     pub(crate) diagnostics_enabled: Arc<AtomicBool>,
+    /// Shared flag read by the input worker; when false, detectors bypass
+    /// adaptive noise-floor tracking. AI_CODE
+    pub(crate) noise_floor_enabled: Arc<AtomicBool>,
     // \/ AI_CODE \/
     pub(crate) debug_keyboard: DebugKeyboardNotes,
     // /\ AI_CODE /\
@@ -258,11 +261,34 @@ pub(crate) struct InstrumentStream {
     pub(crate) started: bool,
 }
 
+#[cfg(test)]
+impl InstrumentStream {
+    /// Builds a stream resource with no running worker for system tests. AI_CODE
+    pub(crate) fn test_stub() -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (_diagnostic_sender, diagnostic_receiver) = sync_channel(1);
+        Self {
+            sender,
+            events: Mutex::new(receiver),
+            diagnostics: Mutex::new(diagnostic_receiver),
+            diagnostics_enabled: Arc::new(AtomicBool::new(false)),
+            noise_floor_enabled: Arc::new(AtomicBool::new(true)),
+            debug_keyboard: DebugKeyboardNotes::default(),
+            input_levels: InputLevels::new(1),
+            monitor_mixer: MonitorMixer::new(1),
+            recording_commands: std::sync::mpsc::channel().0,
+            recording_status: RecordingStatusHandle::new(),
+            _thread: None,
+            stop_sender: None,
+            started: false,
+        }
+    }
+}
+
 /// Commands sent from the recorder screen to the input worker.
 ///
 /// AI_CODE
-pub(crate) enum RecordingCommand {
-    Start(Vec<usize>),
+pub(crate) enum RecordingCommand {    Start(Vec<usize>),
     Stop,
 }
 
@@ -618,6 +644,7 @@ pub(crate) fn spawn_instrument_thread(
     sender: Sender<InstrumentEvent>,
     diagnostic_sender: SyncSender<DiagnosticFrame>,
     diagnostics_enabled: Arc<AtomicBool>,
+    noise_floor_enabled: Arc<AtomicBool>,
     // \/ AI_CODE \/
     debug_keyboard: DebugKeyboardNotes,
     // /\ AI_CODE /\
@@ -644,6 +671,7 @@ pub(crate) fn spawn_instrument_thread(
                 sender,
                 diagnostic_sender,
                 diagnostics_enabled,
+                noise_floor_enabled,
                 stop_receiver,
             );
             return;
@@ -805,6 +833,9 @@ pub(crate) fn spawn_instrument_thread(
                             ));
                         }
                     } else {
+                        input
+                            .detector
+                            .set_noise_floor_enabled(noise_floor_enabled.load(Ordering::Acquire));
                         send_detected_events(
                             &mut input.detector,
                             frame.into_iter(),
@@ -1219,6 +1250,7 @@ fn run_recording_input(
     sender: Sender<InstrumentEvent>,
     diagnostic_sender: SyncSender<DiagnosticFrame>,
     diagnostics_enabled: Arc<AtomicBool>,
+    noise_floor_enabled: Arc<AtomicBool>,
     stop_receiver: Receiver<()>,
 ) {
     let open_frequencies = slot.open_frequencies();
@@ -1240,6 +1272,7 @@ fn run_recording_input(
             if stop_receiver.try_recv().is_ok() {
                 return Ok(());
             }
+            detector.set_noise_floor_enabled(noise_floor_enabled.load(Ordering::Acquire));
             send_detected_events(
                 &mut detector,
                 std::iter::once(sample? as f32 / 8_388_608.0),

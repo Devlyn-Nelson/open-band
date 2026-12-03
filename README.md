@@ -32,10 +32,15 @@ The current project is an input and gameplay prototype. It proves the real-time 
 - Persistent setup settings stored in `open-band-settings/settings.json`.
 - Toggleable live-session input debug window with pitch, string, note, lane, and signal data.
 - Waterfall diagnostic history keeps each row's original noise-floor color scale as it scrolls downward.
-  Its **Display noise floor** button switches to a fixed -60 to 0 dB magnitude scale
-  when OFF, without changing audio or note detection. This repaints the existing
-  history; the toggle resets to ON whenever you re-enter Waterfall. The view still
-  uses a windowed FFT and log-pitch bins, not raw waveform samples.
+  Each row's displayed range is capped at 60 dB below its strongest bin, so a loud note
+  over a near-silent noise floor shows graded leakage instead of a solid white row.
+  Its **Noise floor** button controls the detectors as well as the display: when OFF, the
+  input worker's detectors hold their adaptive noise floor at zero so only the fixed
+  minimum thresholds gate note detection, and the history repaints with a fixed
+  -60 to 0 dB magnitude scale. The choice is shared with the worker and persists while
+  the app runs, including when leaving and re-entering Waterfall; it is not saved to
+  the settings file. The view still uses a windowed FFT and log-pitch bins, not raw
+  waveform samples.
 - Basic falling-note highway and keyboard fallback controls.
 
 ## Running

@@ -8,6 +8,9 @@ pub(crate) struct PolyphonicAudioDetector {
     max_pitch_hz: f32,
     processed_samples: usize,
     noise_floor: f32,
+    /// When true, adaptive noise-floor tracking is bypassed and the fixed
+    /// minimum thresholds gate detection instead. AI_CODE
+    noise_floor_disabled: bool,
     samples: Vec<f32>,
     last_window: Vec<f32>,
     last_level: f32,
@@ -32,6 +35,7 @@ impl PolyphonicAudioDetector {
             max_pitch_hz,
             processed_samples: 0,
             noise_floor: 0.0,
+            noise_floor_disabled: false,
             samples: Vec::new(),
             last_window: Vec::new(),
             last_level: 0.0,
@@ -55,7 +59,11 @@ impl PolyphonicAudioDetector {
         let level =
             (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt();
         self.last_level = level;
-        self.noise_floor = self.noise_floor * 0.995 + level * 0.005;
+        if self.noise_floor_disabled {
+            self.noise_floor = 0.0;
+        } else {
+            self.noise_floor = self.noise_floor * 0.995 + level * 0.005;
+        }
         self.peak_threshold = (self.noise_floor * 2.5).max(0.008);
         let mut peaks = spectral_peaks(&window, self.sample_rate, self.peak_threshold);
         self.last_peaks = peaks.clone();
@@ -308,6 +316,52 @@ fn voice_detector_gates_quiet_noise_and_reports_release() {
     assert!(released.iter().any(|event| event.phase == NotePhase::End));
 }
 
+#[test]
+/// Disabling the noise floor holds it at zero so only fixed thresholds gate detection.
+/// AI_CODE
+fn disabled_noise_floor_stays_at_zero() {
+    let sample_rate = 44_100.0;
+    let tone = || (0..8192).map(|index| 0.2 * (TAU * 220.0 * index as f32 / sample_rate).sin());
+    let mut adaptive = AudioDetector::new(
+        InstrumentKind::Voice,
+        &[],
+        DetectorProfile::PerString,
+        sample_rate,
+    );
+    adaptive.detect(tone());
+    let Some(DetectorSnapshot::Mono(snapshot)) = adaptive.diagnostics() else {
+        panic!("voice detector should produce a mono snapshot");
+    };
+    assert!(snapshot.noise_floor > 0.0);
+
+    let mut fixed = AudioDetector::new(
+        InstrumentKind::Voice,
+        &[],
+        DetectorProfile::PerString,
+        sample_rate,
+    );
+    fixed.set_noise_floor_enabled(false);
+    fixed.detect(tone());
+    let Some(DetectorSnapshot::Mono(snapshot)) = fixed.diagnostics() else {
+        panic!("voice detector should produce a mono snapshot");
+    };
+    assert_eq!(snapshot.noise_floor, 0.0);
+
+    let mut poly = AudioDetector::new(
+        InstrumentKind::Strings,
+        &[],
+        DetectorProfile::Polyphonic,
+        sample_rate,
+    );
+    poly.set_noise_floor_enabled(false);
+    poly.detect(tone());
+    let Some(DetectorSnapshot::Poly(snapshot)) = poly.diagnostics() else {
+        panic!("polyphonic detector should produce a poly snapshot");
+    };
+    assert_eq!(snapshot.noise_floor, 0.0);
+    assert_eq!(snapshot.peak_threshold, 0.008);
+}
+
 /// AI_CODE
 enum AudioDetectorKind {
     Mono(AudioOnsetDetector),
@@ -358,6 +412,17 @@ impl AudioDetector {
             AudioDetectorKind::Mono(detector) => detector.detect_with_duration(samples),
             AudioDetectorKind::Poly(detector) => detector.detect(samples),
             AudioDetectorKind::Bass(detector) => detector.detect(samples),
+        }
+    }
+
+    /// Turns adaptive noise-floor tracking on or off. While off, the detector
+    /// holds its noise floor at zero so only the fixed minimum thresholds gate
+    /// detection. AI_CODE
+    pub(crate) fn set_noise_floor_enabled(&mut self, enabled: bool) {
+        match &mut self.0 {
+            AudioDetectorKind::Mono(detector) => detector.noise_floor_disabled = !enabled,
+            AudioDetectorKind::Poly(detector) => detector.noise_floor_disabled = !enabled,
+            AudioDetectorKind::Bass(detector) => detector.mono.noise_floor_disabled = !enabled,
         }
     }
 
@@ -640,6 +705,9 @@ fn harmonic_energy(samples: &[f32], sample_rate: f32, fundamental_hz: f32) -> f3
 pub(crate) struct AudioOnsetDetector {
     pub(crate) average: f32,
     pub(crate) noise_floor: f32,
+    /// When true, adaptive noise-floor tracking is bypassed and the fixed
+    /// minimum thresholds gate detection instead. AI_CODE
+    pub(crate) noise_floor_disabled: bool,
     pub(crate) processed_samples: usize,
     pub(crate) last_event_sample: Option<usize>,
     pub(crate) last_pitch_hz: Option<f32>,
@@ -675,7 +743,9 @@ impl AudioOnsetDetector {
         let level =
             (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt();
         self.last_level = level;
-        if level < self.noise_floor {
+        if self.noise_floor_disabled {
+            self.noise_floor = 0.0;
+        } else if level < self.noise_floor {
             self.noise_floor = self.noise_floor * 0.9 + level * 0.1;
         } else {
             self.noise_floor = self.noise_floor * 0.999 + level * 0.001;
