@@ -513,10 +513,15 @@ pub(crate) fn waterfall_text_display(
     view: Res<WaterfallView>,
     selection: Res<DeviceSelection>,
     time: Res<Time>,
-    mut left: Query<&mut Text, With<WaterfallLeftText>>,
-    mut right: Query<&mut Text, With<WaterfallRightText>>,
-    mut axis: Query<&mut Text, With<WaterfallAxisText>>,
+    // \/ AI_CODE \/
+    mut text: ParamSet<(
+        Query<&mut Text, With<WaterfallLeftText>>,
+        Query<&mut Text, With<WaterfallRightText>>,
+        Query<&mut Text, With<WaterfallAxisText>>,
+    )>,
+    // /\ AI_CODE /\
 ) {
+    let mut left = text.p0();
     if let Ok(mut text) = left.single_mut() {
         let slot_label = selection
             .slots
@@ -530,6 +535,9 @@ pub(crate) fn waterfall_text_display(
             snapshot_text(view.last_snapshot.as_ref()),
         ));
     }
+    drop(left);
+
+    let mut right = text.p1();
     if let Ok(mut text) = right.single_mut() {
         let mut active = view
             .active_notes
@@ -563,6 +571,9 @@ pub(crate) fn waterfall_text_display(
             if log.is_empty() { "none".into() } else { log },
         ));
     }
+    drop(right);
+
+    let mut axis = text.p2();
     if let Ok(mut text) = axis.single_mut() {
         let open_strings = selection
             .slots
