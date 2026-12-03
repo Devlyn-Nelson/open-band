@@ -21,7 +21,7 @@ The current project is an input and gameplay prototype. It proves the real-time 
 - Note-duration events report elapsed playing time in seconds for tracked notes.
 - Adaptive low-level onset gating for quieter plucks.
 - Confidence-gated pitch estimation: low-confidence YIN reads are rejected instead of reported as notes.
-- A dedicated per-string energy tracker for open-string navigation (menu/song selection), independent from the general pitch detector, so a fresh pluck registers even while another string is still ringing. This tracker is menu-navigation only; chart gameplay and fretted notes still use the general YIN detector.
+- A dedicated per-string energy tracker supplements the general YIN detector for open-string navigation, so a fresh pluck can register while another string is still ringing. It shares the normalized event stream, but suppresses open-string guesses on the lane already tracked by YIN (including held fretted notes). Its fallback notes send matching release events when the winning string changes, mono tracking takes over, or the signal falls silent.
 - Pitch-to-lane mapping for strings and vocals.
 - MIDI drum note mapping to gameplay lanes.
 - Calibration tuners with open-string feedback for strings and nearest-note/cents feedback for voice.

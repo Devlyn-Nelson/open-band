@@ -535,17 +535,15 @@ impl BassDetector {
     /// AI_CODE
     fn detect(&mut self, samples: impl Iterator<Item = f32>) -> Vec<DetectedNote> {
         let samples = samples.collect::<Vec<_>>();
-        let mut events = self.mono.detect_with_duration(samples.iter().copied());
-        let mono_lanes = events
-            .iter()
-            .filter(|event| event.phase == NotePhase::Start)
-            .map(|event| string_lane(&self.open_frequencies, event.pitch_hz))
-            .collect::<Vec<_>>();
-        for note in self.strings_detector.detect(samples.into_iter()) {
-            if !mono_lanes.contains(&string_lane(&self.open_frequencies, note.pitch_hz)) {
-                events.push(note);
-            }
-        }
+        let mono_events = self.mono.detect_with_duration(samples.iter().copied());
+        // A held fretted note already owns its lane; open-string leakage is not another note.
+        let mono_lane = self
+            .mono
+            .active_pitch_hz
+            .map(|pitch| string_lane(&self.open_frequencies, pitch));
+        let mut events = self.strings_detector.detect(samples.into_iter(), mono_lane);
+        // End a fallback before publishing a mono start that may have the same pitch.
+        events.extend(mono_events);
         events
     }
 }
@@ -561,6 +559,7 @@ struct BassStringDetector {
     last_energies: Vec<f32>,
     last_level: f32,
     active_lane: Option<usize>,
+    active_started_sample: usize,
     pending_lane: Option<usize>,
     pending_count: usize,
     last_event_sample: Option<usize>,
@@ -581,14 +580,19 @@ impl BassStringDetector {
             last_energies: vec![0.0; count],
             last_level: 0.0,
             active_lane: None,
+            active_started_sample: 0,
             pending_lane: None,
             pending_count: 0,
             last_event_sample: None,
         }
     }
 
-    /// AI_CODE
-    fn detect(&mut self, samples: impl Iterator<Item = f32>) -> Vec<DetectedNote> {
+    /// Tracks open-string events outside the lane already owned by mono tracking. AI_CODE
+    fn detect(
+        &mut self,
+        samples: impl Iterator<Item = f32>,
+        mono_lane: Option<usize>,
+    ) -> Vec<DetectedNote> {
         self.samples.extend(samples);
         if self.samples.len() < 4096 {
             return Vec::new();
@@ -618,10 +622,9 @@ impl BassStringDetector {
         }
 
         if level < 0.005 {
-            self.active_lane = None;
             self.pending_lane = None;
             self.pending_count = 0;
-            return Vec::new();
+            return self.end_active_note().into_iter().collect();
         }
 
         let winner = energies
@@ -632,13 +635,14 @@ impl BassStringDetector {
                 **energy / baseline.max(1e-6) > 4.5 && **energy > 0.012
             })
             .max_by(|(_, (left, _)), (_, (right, _))| left.total_cmp(right))
-            .map(|(lane, _)| lane);
+            .map(|(lane, _)| lane)
+            .filter(|lane| Some(*lane) != mono_lane);
 
         let mut events = Vec::new();
+        if self.active_lane != winner {
+            events.extend(self.end_active_note());
+        }
         let Some(lane) = winner else {
-            if level < 0.01 {
-                self.active_lane = None;
-            }
             self.pending_lane = None;
             self.pending_count = 0;
             return events;
@@ -659,6 +663,7 @@ impl BassStringDetector {
         });
         if ready && self.pending_count >= 2 {
             self.active_lane = Some(lane);
+            self.active_started_sample = self.processed_samples;
             self.last_event_sample = Some(self.processed_samples);
             events.push(DetectedNote {
                 pitch_hz: self.targets[lane],
@@ -670,6 +675,77 @@ impl BassStringDetector {
         }
         events
     }
+
+    /// Releases only an open-string note whose start was actually published. AI_CODE
+    fn end_active_note(&mut self) -> Option<DetectedNote> {
+        let lane = self.active_lane.take()?;
+        Some(DetectedNote {
+            pitch_hz: self.targets[lane],
+            strength: 0.0,
+            noise_floor: 0.0,
+            phase: NotePhase::End,
+            duration_secs: (self.processed_samples - self.active_started_sample) as f32
+                / self.sample_rate,
+        })
+    }
+}
+
+#[test]
+/// Open-string fallback events end on lane changes and silence without phantom ends. AI_CODE
+fn bass_string_fallback_releases_on_change_and_silence() {
+    let sample_rate = 44_100.0;
+    let mut detector = BassStringDetector::new(sample_rate, vec![41.203, 55.0, 73.416, 97.999]);
+    let mut events = Vec::new();
+    for block in 0..28 {
+        let frequency = if block < 12 { 41.203 } else { 55.0 };
+        let samples = (0..2048).map(|index| {
+            if block < 24 {
+                0.2 * (TAU * frequency * (block * 2048 + index) as f32 / sample_rate).sin()
+            } else {
+                0.0
+            }
+        });
+        events.extend(detector.detect(samples, Some(3)));
+    }
+    let phases = events
+        .iter()
+        .map(|event| (NoteData::Pitch(event.pitch_hz).midi_note(), event.phase))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        phases,
+        vec![
+            (28, NotePhase::Start),
+            (28, NotePhase::End),
+            (33, NotePhase::Start),
+            (33, NotePhase::End),
+        ]
+    );
+    assert!(
+        events
+            .iter()
+            .filter(|event| event.phase == NotePhase::End)
+            .all(|event| event.duration_secs > 0.0)
+    );
+    assert_eq!(detector.active_lane, None);
+}
+
+#[test]
+/// Mono ownership ends an existing fallback and blocks duplicate open-string starts. AI_CODE
+fn bass_string_fallback_yields_to_mono_lane() {
+    let sample_rate = 44_100.0;
+    let mut detector = BassStringDetector::new(sample_rate, vec![41.203, 55.0, 73.416, 97.999]);
+    let mut events = Vec::new();
+    for block in 0..12 {
+        let samples = (0..2048).map(|index| {
+            0.2 * (TAU * 73.416 * (block * 2048 + index) as f32 / sample_rate).sin()
+        });
+        events.extend(detector.detect(samples, (block >= 6).then_some(2)));
+    }
+    assert_eq!(
+        events.iter().map(|event| event.phase).collect::<Vec<_>>(),
+        vec![NotePhase::Start, NotePhase::End]
+    );
+    assert_eq!(detector.active_lane, None);
 }
 
 /// AI_CODE

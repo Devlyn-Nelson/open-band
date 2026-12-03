@@ -235,6 +235,51 @@ fn debug_keyboard_audio_drives_detector() {
     }
     assert!(events.iter().any(|event| event.phase == NotePhase::End));
 }
+
+#[test]
+/// Short and held C#2 notes must not create an open-D alias or leave notes active. AI_CODE
+fn debug_keyboard_fretted_note_has_balanced_events() {
+    for noise_floor_enabled in [true, false] {
+        for held_blocks in [25, 50] {
+            let mut detector = AudioDetector::new(
+                InstrumentKind::Strings,
+                &[41.203, 55.0, 73.416, 97.999],
+                crate::DetectorProfile::PerString,
+                DEBUG_SAMPLE_RATE as f32,
+            );
+            detector.set_noise_floor_enabled(noise_floor_enabled);
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyG);
+            let notes = debug_keyboard_pressed_notes(&keys, true);
+            let mut events = Vec::new();
+            for block in 0..held_blocks + 40 {
+                events.extend(detector.detect(
+                    debug_keyboard_samples(
+                        if block < held_blocks { notes } else { 0 },
+                        block * DEBUG_FRAME_SAMPLES as u64,
+                    )
+                    .into_iter(),
+                ));
+            }
+            let starts = events
+                .iter()
+                .filter(|event| event.phase == NotePhase::Start)
+                .map(|event| NoteData::Pitch(event.pitch_hz).midi_note())
+                .collect::<Vec<_>>();
+            let ends = events
+                .iter()
+                .filter(|event| event.phase == NotePhase::End)
+                .map(|event| NoteData::Pitch(event.pitch_hz).midi_note())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                starts,
+                vec![37],
+                "hold={held_blocks}, floor={noise_floor_enabled}"
+            );
+            assert_eq!(ends, starts, "every started note must end after release");
+        }
+    }
+}
 // /\ AI_CODE /\
 
 #[derive(Resource)]
