@@ -673,7 +673,7 @@ pub(crate) fn cleanup_waterfall(
 }
 
 #[test]
-/// History preserves its scale, and the toggle repaints and restores existing rows. AI_CODE
+/// History retains its scale; toggling also works with editor buttons but no editor document. AI_CODE
 fn waterfall_history_preserves_original_color_scale() {
     let mut images = Assets::<Image>::default();
     let handle = images.add(Image::new(
@@ -696,6 +696,7 @@ fn waterfall_history_preserves_original_color_scale() {
     app.insert_resource(images)
         .insert_resource(WaterfallImage(handle.clone()))
         .insert_resource(view)
+        .add_systems(Startup, setup_editor)
         .add_systems(Update, paint_waterfall);
     app.update();
     let original = app

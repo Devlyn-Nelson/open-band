@@ -24,6 +24,9 @@ to a fixed -60 to 0 dB magnitude scale. This is display-only, leaves detection u
 and resets to ON on each visit. The latest full regression run passed 189 tests with
 0 failures and 2 ignored; toggle/rendering behavior is regression-tested and application
 startup was checked, but interactive Waterfall validation remains outstanding.
+Editor activation handlers are now attached only to their own buttons; the Waterfall
+toggle regression also runs with editor controls present but no editor document, covering
+the cross-screen missing-resource crash.
 
 | Left (≈25%)              | Center (≈50%)                          | Right (≈25%)                       |
 |--------------------------|----------------------------------------|------------------------------------|

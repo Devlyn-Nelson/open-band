@@ -2618,7 +2618,7 @@ pub(crate) fn setup_editor(mut commands: Commands) {
             TextColor(Color::srgb(0.9, 0.95, 0.9)),
             action,
             SheetToolbarButton,
-        ));
+        )).observe(sheet_toolbar_input);
     }
     // \\/ AI_CODE \\
     for fret in 0..=24u8 {
@@ -2646,7 +2646,7 @@ pub(crate) fn setup_editor(mut commands: Commands) {
             Visibility::Hidden,
             TabFretChoice(fret),
             TabFretChoiceButton,
-        ));
+        )).observe(tab_fret_choice_input);
     }
     // /\\ AI_CODE /\\
 }
@@ -3000,9 +3000,15 @@ fn editor_toolbar_cycles_duration_and_notehead() {
     app.insert_resource(document)
         .insert_resource(SheetTools::default())
         .insert_resource(PersistentSettings::default())
-        .add_observer(sheet_toolbar_input);
-    let duration = app.world_mut().spawn(SheetToolAction::Duration).id();
-    let notehead = app.world_mut().spawn(SheetToolAction::Notehead).id();
+        .add_systems(Startup, setup_editor);
+    app.update();
+    let mut buttons = app.world_mut().query::<(Entity, &SheetToolAction)>();
+    let duration = buttons.iter(app.world())
+        .find_map(|(entity, action)| matches!(action, SheetToolAction::Duration).then_some(entity))
+        .unwrap();
+    let notehead = buttons.iter(app.world())
+        .find_map(|(entity, action)| matches!(action, SheetToolAction::Notehead).then_some(entity))
+        .unwrap();
     for expected in [NoteValue::Eighth, NoteValue::Sixteenth, NoteValue::Whole, NoteValue::Half, NoteValue::Quarter] {
         app.world_mut().trigger(Activate { entity: duration });
         assert_eq!(app.world().resource::<SheetTools>().duration, expected);
