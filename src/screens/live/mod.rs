@@ -296,7 +296,16 @@ pub(crate) fn hit_notes(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut notes: Query<(Entity, &FallingNote, &Sprite, &Transform)>,
     mut score: ResMut<Score>,
+    // \/ AI_CODE \/
+    settings: Res<PersistentSettings>,
+    // /\ AI_CODE /\
 ) {
+    // \/ AI_CODE \/
+    let debug_keyboard = settings.slots.iter().any(|slot| {
+        slot.kind == InstrumentKind::Strings
+            && slot.device.as_deref() == Some(DEBUG_KEYBOARD_DEVICE)
+    });
+    // /\ AI_CODE /\
     let keys = [
         KeyCode::KeyA,
         KeyCode::KeyS,
@@ -307,7 +316,10 @@ pub(crate) fn hit_notes(
     for (entity, note, sprite, transform) in &mut notes {
         let height = sprite.custom_size.map_or(8.0, |size| size.y);
         let head_y = transform.translation.y - height * 0.5;
-        if keyboard.just_pressed(keys[note.lane]) && (head_y - HIT_LINE_Y).abs() < 55.0 {
+        if !debug_keyboard
+            && keyboard.just_pressed(keys[note.lane])
+            && (head_y - HIT_LINE_Y).abs() < 55.0
+        {
             commands.entity(entity).despawn();
             score.hits += 1;
             score.combo += 1;

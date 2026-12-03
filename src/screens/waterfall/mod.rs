@@ -11,6 +11,12 @@ use crate::*;
 const WATERFALL_WIDTH: usize = LOG_PITCH_BIN_COUNT;
 const WATERFALL_HEIGHT: usize = 220;
 
+/// Spectrum magnitudes and their original color-scale reference. AI_CODE
+pub(crate) struct WaterfallRow {
+    bins: Vec<f32>,
+    noise_floor: f32,
+}
+
 #[derive(Clone, Debug)]
 /// One active pitched event shown in the Waterfall right panel.
 ///
@@ -28,7 +34,7 @@ pub(crate) struct ActiveNote {
 /// AI_CODE
 pub(crate) struct WaterfallView {
     pub(crate) slot: usize,
-    pub(crate) history: VecDeque<Vec<f32>>,
+    pub(crate) history: VecDeque<WaterfallRow>,
     pub(crate) last_snapshot: Option<DetectorSnapshot>,
     pub(crate) active_notes: HashMap<u8, ActiveNote>,
     pub(crate) event_log: VecDeque<String>,
@@ -151,7 +157,6 @@ pub(crate) fn setup_waterfall(
 ) {
     let mut view = WaterfallView::default();
     view.slot = view.slot.min(selection.slots.len().saturating_sub(1));
-    view.history.push_back(vec![0.0; WATERFALL_WIDTH]);
     view.dirty = true;
     commands.insert_resource(view);
 
@@ -342,7 +347,10 @@ pub(crate) fn receive_waterfall_data(
             if frame.slot != view.slot {
                 continue;
             }
-            view.history.push_back(frame.spectrum.bins);
+            view.history.push_back(WaterfallRow {
+                bins: frame.spectrum.bins,
+                noise_floor: snapshot_noise_floor(&frame.snapshot),
+            });
             while view.history.len() > WATERFALL_HEIGHT {
                 view.history.pop_front();
             }
@@ -393,11 +401,6 @@ pub(crate) fn paint_waterfall(
     let Some(mut image_asset) = images.get_mut(&image.0) else {
         return;
     };
-    let noise_floor = view
-        .last_snapshot
-        .as_ref()
-        .map(snapshot_noise_floor)
-        .unwrap_or(0.008);
     let Some(data) = image_asset.data.as_mut() else {
         return;
     };
@@ -405,8 +408,8 @@ pub(crate) fn paint_waterfall(
         pixel.copy_from_slice(&[4, 8, 18, 255]);
     }
     for (row_index, row) in view.history.iter().rev().take(WATERFALL_HEIGHT).enumerate() {
-        for (column, magnitude) in row.iter().enumerate().take(WATERFALL_WIDTH) {
-            let color = waterfall_color(*magnitude, noise_floor);
+        for (column, magnitude) in row.bins.iter().enumerate().take(WATERFALL_WIDTH) {
+            let color = waterfall_color(*magnitude, row.noise_floor);
             let offset = (row_index * WATERFALL_WIDTH + column) * 4;
             if let Some(pixel) = data.get_mut(offset..offset + 4) {
                 pixel.copy_from_slice(&color);
@@ -614,6 +617,66 @@ pub(crate) fn cleanup_waterfall(
     }
     commands.remove_resource::<WaterfallView>();
     commands.remove_resource::<WaterfallImage>();
+}
+
+#[test]
+/// Scrolling preserves old colors while new rows use their own noise floor. AI_CODE
+fn waterfall_history_preserves_original_color_scale() {
+    let mut images = Assets::<Image>::default();
+    let handle = images.add(Image::new(
+        Extent3d {
+            width: WATERFALL_WIDTH as u32,
+            height: WATERFALL_HEIGHT as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        vec![0; WATERFALL_WIDTH * WATERFALL_HEIGHT * 4],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD,
+    ));
+    let mut view = WaterfallView::default();
+    view.history.push_back(WaterfallRow {
+        bins: vec![0.001; WATERFALL_WIDTH],
+        noise_floor: 0.01,
+    });
+    let mut app = App::new();
+    app.insert_resource(images)
+        .insert_resource(WaterfallImage(handle.clone()))
+        .insert_resource(view)
+        .add_systems(Update, paint_waterfall);
+    app.update();
+    let original = app
+        .world()
+        .resource::<Assets<Image>>()
+        .get(&handle)
+        .unwrap()
+        .data
+        .as_ref()
+        .unwrap()[..4]
+        .to_vec();
+    {
+        let mut view = app.world_mut().resource_mut::<WaterfallView>();
+        view.history.push_back(WaterfallRow {
+            bins: vec![0.001; WATERFALL_WIDTH],
+            noise_floor: 0.1,
+        });
+        view.last_snapshot = Some(DetectorSnapshot::Poly(PolySnapshot {
+            level: 0.001,
+            noise_floor: 0.1,
+            peak_threshold: 0.1,
+            peaks: vec![],
+            tracks: vec![],
+        }));
+        view.dirty = true;
+    }
+    app.update();
+    let images = app.world().resource::<Assets<Image>>();
+    let pixels = images.get(&handle).unwrap().data.as_ref().unwrap();
+    assert_eq!(
+        &pixels[WATERFALL_WIDTH * 4..WATERFALL_WIDTH * 4 + 4],
+        original
+    );
+    assert_ne!(&pixels[..4], original);
 }
 
 #[test]

@@ -31,6 +31,7 @@ The current project is an input and gameplay prototype. It proves the real-time 
 - Home screen with direct access to the live session and setup tools.
 - Persistent setup settings stored in `open-band-settings/settings.json`.
 - Toggleable live-session input debug window with pitch, string, note, lane, and signal data.
+- Waterfall diagnostic history keeps each row's original noise-floor color scale as it scrolls downward.
 - Basic falling-note highway and keyboard fallback controls.
 
 ## Running
@@ -66,9 +67,27 @@ are supported (e.g. two `Strings` slots for guitar and bass).
 | `N` | Add a new slot (defaults to `Strings`) |
 | `X` | Remove the focused slot |
 | `K` | Cycle the focused slot's kind (`Strings` -> `Percussion` -> `Voice`) |
-| `[` / `]` | Cycle the focused `Strings` slot's tuning (from `tunings/`) or `Percussion` slot's kit (from `kits/`) |
+| `[` or `]` | Cycle to the previous or next tuning for the focused `Strings` slot (from `tunings/`) or kit for a `Percussion` slot (from `kits/`) |
 | `P` | Toggle the focused `Strings` slot's detector profile (polyphonic vs. per-string) |
 | `Enter` | Continue to calibration |
+
+For a synthetic string input, choose **Debug Keyboard (E1 A1 D2 G2)** as the
+device for a Strings slot. Its tuning is fixed to standard four-string bass.
+Keyboard input is active in the tuner, Waterfall, Live Session, and chart play,
+but not in menus or the editor. Each row runs from the open string on the
+left to higher frets on the right; if multiple keys on a row are held, the
+highest fret sounds.
+
+| String | Keys, from open upward |
+| --- | --- |
+| E1 | `z x c v b n m , . /` |
+| A1 | `a s d f g h j k l ; '` |
+| D2 | `q w e r t y u i o p [ ] \` |
+| G2 | `1 2 3 4 5 6 7 8 9 0 - =` |
+
+The worker synthesizes audio for the selected detector; it is not a MIDI
+device or an audio-monitor output. While selected, number-key tuner shortcuts
+and Live Session's `A S D F G` hit keys are disabled to avoid conflicts.
 
 ### Calibration
 

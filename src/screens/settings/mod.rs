@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 /// AI_CODE
 pub(crate) struct DeviceSelection {
     pub(crate) audio_devices: Vec<DeviceChoice>,
+    // \/ AI_CODE \/
+    pub(crate) string_devices: Vec<DeviceChoice>,
+    // /\ AI_CODE /\
     pub(crate) midi_devices: Vec<DeviceChoice>,
     pub(crate) tuning_library: Vec<NamedTuning>,
     pub(crate) kit_library: Vec<NamedKit>,
@@ -25,7 +28,10 @@ impl DeviceSelection {
     pub(crate) fn devices_for(&self, kind: InstrumentKind) -> &[DeviceChoice] {
         match kind {
             InstrumentKind::Percussion => &self.midi_devices,
-            InstrumentKind::Strings | InstrumentKind::Voice => &self.audio_devices,
+            // \/ AI_CODE \/
+            InstrumentKind::Strings => &self.string_devices,
+            InstrumentKind::Voice => &self.audio_devices,
+            // /\ AI_CODE /\
         }
     }
 
@@ -595,7 +601,8 @@ fn cycle_slot_tuning(selection: &mut DeviceSelection, delta: i32) {
     let Some(slot) = selection.slots.get(selection.focus) else {
         return;
     };
-    if slot.kind != InstrumentKind::Strings {
+    if slot.kind != InstrumentKind::Strings || slot.device.as_deref() == Some(DEBUG_KEYBOARD_DEVICE)
+    {
         return;
     }
     let current = slot
@@ -634,8 +641,56 @@ fn cycle_slot_device(selection: &mut DeviceSelection, delta: i32) {
     let next = (current as i32 + delta).rem_euclid(devices.len() as i32) as usize;
     if let Some(slot) = selection.slots.get_mut(selection.focus) {
         slot.device = Some(devices[next].id.clone());
+        // \/ AI_CODE \/
+        if slot.kind == InstrumentKind::Strings
+            && slot.device.as_deref() == Some(DEBUG_KEYBOARD_DEVICE)
+        {
+            slot.tuning = Some(Tuning::default());
+        }
+        // /\ AI_CODE /\
     }
 }
+
+// \/ AI_CODE \/
+#[test]
+/// Selecting the keyboard sets EADG and prevents incompatible tuning changes. AI_CODE
+fn debug_keyboard_selection_uses_fixed_bass_tuning() {
+    let audio = DeviceChoice {
+        id: "audio".into(),
+        label: "Audio".into(),
+    };
+    let debug = DeviceChoice {
+        id: DEBUG_KEYBOARD_DEVICE.into(),
+        label: "Debug".into(),
+    };
+    let mut slot = InstrumentSlot::default_for(InstrumentKind::Strings);
+    slot.device = Some(audio.id.clone());
+    slot.tuning = Some(Tuning {
+        strings: vec!["E2".into(), "A2".into()],
+    });
+    let mut selection = DeviceSelection {
+        audio_devices: vec![audio.clone()],
+        string_devices: vec![audio, debug],
+        midi_devices: vec![],
+        tuning_library: vec![NamedTuning {
+            name: "Other".into(),
+            strings: vec!["E2".into(), "A2".into()],
+        }],
+        kit_library: vec![],
+        slots: vec![slot],
+        focus: 0,
+    };
+    cycle_slot_device(&mut selection, 1);
+    assert_eq!(
+        selection.slots[0].device.as_deref(),
+        Some(DEBUG_KEYBOARD_DEVICE)
+    );
+    assert_eq!(selection.slots[0].tuning, Some(Tuning::default()));
+    cycle_slot_tuning(&mut selection, 1);
+    assert_eq!(selection.slots[0].tuning, Some(Tuning::default()));
+    assert_eq!(selection.devices_for(InstrumentKind::Voice).len(), 1);
+}
+// /\ AI_CODE /\
 
 /// AI_CODE
 pub(crate) fn commit_device_selection(
@@ -668,6 +723,9 @@ pub(crate) fn commit_device_selection(
         stream.sender.clone(),
         diagnostic_sender,
         diagnostics_enabled,
+        // \/ AI_CODE \/
+        stream.debug_keyboard.clone(),
+        // /\ AI_CODE /\
         config,
         stream.input_levels.clone(),
         stream.monitor_mixer.clone(),
@@ -729,7 +787,7 @@ pub(crate) fn device_selection_display(
         {slot_lines}\
         Up/Down: focus slot     Left/Right: choose device\n\
         N: add slot     X: remove focused slot     K: cycle slot kind\n\
-        [ / ]: cycle tuning (Strings) / kit (Percussion)     P: detector profile (Strings only)\n\
+        [: previous tuning/kit     ]: next tuning/kit     P: detector profile (Strings only)\n\
         Enter: continue\n\
         Environment variables remain supported as first-run defaults.",
     ));
@@ -923,6 +981,14 @@ pub(crate) fn calibration_input(
                     .unwrap_or(selection.slots.len().checked_sub(1).unwrap_or(0))
             }
             NavigationMessage::Slot(num) => {
+                // \/ AI_CODE \/
+                if selection.slots.iter().any(|slot| {
+                    slot.kind == InstrumentKind::Strings
+                        && slot.device.as_deref() == Some(DEBUG_KEYBOARD_DEVICE)
+                }) {
+                    continue;
+                }
+                // /\ AI_CODE /\
                 let num = num.clamp(1, 9).checked_sub(1).unwrap_or(8);
                 calibration.selected = num;
                 calibration.level = 0.0;

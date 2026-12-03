@@ -25,6 +25,218 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+// \/ AI_CODE \/
+pub(crate) const DEBUG_KEYBOARD_DEVICE: &str = "open-band:debug-keyboard";
+const DEBUG_SAMPLE_RATE: u32 = 44_100;
+const DEBUG_FRAME_SAMPLES: usize = 441;
+
+/// Keyboard note state shared between Bevy and the input worker.
+///
+/// Each byte contains a MIDI note plus one, or zero when that string is silent. AI_CODE
+#[derive(Resource, Clone, Default)]
+pub(crate) struct DebugKeyboardNotes(Arc<AtomicU64>);
+
+/// Keys in fret order for each of the four standard bass strings. AI_CODE
+const DEBUG_STRING_KEYS: [&[KeyCode]; 4] = [
+    &[
+        KeyCode::KeyZ,
+        KeyCode::KeyX,
+        KeyCode::KeyC,
+        KeyCode::KeyV,
+        KeyCode::KeyB,
+        KeyCode::KeyN,
+        KeyCode::KeyM,
+        KeyCode::Comma,
+        KeyCode::Period,
+        KeyCode::Slash,
+    ],
+    &[
+        KeyCode::KeyA,
+        KeyCode::KeyS,
+        KeyCode::KeyD,
+        KeyCode::KeyF,
+        KeyCode::KeyG,
+        KeyCode::KeyH,
+        KeyCode::KeyJ,
+        KeyCode::KeyK,
+        KeyCode::KeyL,
+        KeyCode::Semicolon,
+        KeyCode::Quote,
+    ],
+    &[
+        KeyCode::KeyQ,
+        KeyCode::KeyW,
+        KeyCode::KeyE,
+        KeyCode::KeyR,
+        KeyCode::KeyT,
+        KeyCode::KeyY,
+        KeyCode::KeyU,
+        KeyCode::KeyI,
+        KeyCode::KeyO,
+        KeyCode::KeyP,
+        KeyCode::BracketLeft,
+        KeyCode::BracketRight,
+        KeyCode::Backslash,
+    ],
+    &[
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+        KeyCode::Digit0,
+        KeyCode::Minus,
+        KeyCode::Equal,
+    ],
+];
+
+/// Publish the highest pressed fret on each string while a playable screen is active. AI_CODE
+pub(crate) fn update_debug_keyboard(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    state: Res<State<crate::AppState>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    notes: Res<DebugKeyboardNotes>,
+) {
+    let active = windows.single().is_ok_and(|window| window.focused)
+        && matches!(
+            state.get(),
+            crate::AppState::Gameplay
+                | crate::AppState::ChartCountdown
+                | crate::AppState::ChartGameplay
+                | crate::AppState::Calibration
+                | crate::AppState::Waterfall
+        );
+    notes.0.store(
+        debug_keyboard_pressed_notes(&keyboard, active),
+        Ordering::Release,
+    );
+}
+
+/// Convert pressed physical keys to one MIDI pitch per string. AI_CODE
+fn debug_keyboard_pressed_notes(keyboard: &ButtonInput<KeyCode>, active: bool) -> u64 {
+    let mut packed = 0u64;
+    if active {
+        for (string, keys) in DEBUG_STRING_KEYS.iter().enumerate() {
+            if let Some(fret) = keys.iter().rposition(|key| keyboard.pressed(*key)) {
+                let midi = [28u8, 33, 38, 43][string] + fret as u8;
+                packed |= u64::from(midi + 1) << (string * 8);
+            }
+        }
+    }
+    packed
+}
+
+/// Render one continuous block of synthetic tones from packed string notes. AI_CODE
+fn debug_keyboard_samples(notes: u64, sample_index: u64) -> Vec<f32> {
+    let frequencies = (0..4)
+        .filter_map(|string| {
+            let encoded = ((notes >> (string * 8)) & 0xff) as u8;
+            (encoded > 0).then(|| NoteData::Midi(encoded - 1).pitch_note())
+        })
+        .collect::<Vec<_>>();
+    (0..DEBUG_FRAME_SAMPLES)
+        .map(|index| {
+            let time = (sample_index + index as u64) as f64 / f64::from(DEBUG_SAMPLE_RATE);
+            frequencies
+                .iter()
+                .map(|hz| (std::f64::consts::TAU * f64::from(*hz) * time).sin() as f32 * 0.2)
+                .sum()
+        })
+        .collect()
+}
+
+#[test]
+/// Keyboard rows map from EADG open notes to their last frets and clear outside play. AI_CODE
+fn debug_keyboard_maps_strings_and_frets() {
+    let mut keys = ButtonInput::<KeyCode>::default();
+    for row in DEBUG_STRING_KEYS {
+        keys.press(row[0]);
+    }
+    let notes = debug_keyboard_pressed_notes(&keys, true);
+    for (string, midi) in [28u64, 33, 38, 43].into_iter().enumerate() {
+        assert_eq!((notes >> (string * 8)) & 0xff, midi + 1);
+        keys.press(*DEBUG_STRING_KEYS[string].last().unwrap());
+    }
+    let notes = debug_keyboard_pressed_notes(&keys, true);
+    for (string, midi) in [37u64, 43, 50, 54].into_iter().enumerate() {
+        assert_eq!((notes >> (string * 8)) & 0xff, midi + 1);
+    }
+    assert_eq!(debug_keyboard_pressed_notes(&keys, false), 0);
+}
+
+#[test]
+/// Losing window focus clears held debug notes until the game regains focus. AI_CODE
+fn debug_keyboard_releases_notes_when_window_loses_focus() {
+    let mut app = App::new();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .insert_resource(State::new(crate::AppState::Calibration))
+        .init_resource::<DebugKeyboardNotes>()
+        .add_systems(Update, update_debug_keyboard);
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), bevy::window::PrimaryWindow))
+        .id();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyZ);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<DebugKeyboardNotes>()
+            .0
+            .load(Ordering::Acquire),
+        29
+    );
+    app.world_mut()
+        .entity_mut(window)
+        .get_mut::<Window>()
+        .unwrap()
+        .focused = false;
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<DebugKeyboardNotes>()
+            .0
+            .load(Ordering::Acquire),
+        0
+    );
+}
+
+#[test]
+/// Synthesized E1 audio reaches the real detector and silence releases it. AI_CODE
+fn debug_keyboard_audio_drives_detector() {
+    let mut detector = AudioDetector::new(
+        InstrumentKind::Strings,
+        &[41.203, 55.0, 73.416, 97.999],
+        crate::DetectorProfile::PerString,
+        DEBUG_SAMPLE_RATE as f32,
+    );
+    let mut events = Vec::new();
+    for block in 0..30 {
+        events
+            .extend(detector.detect(
+                debug_keyboard_samples(29, block * DEBUG_FRAME_SAMPLES as u64).into_iter(),
+            ));
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| event.phase == NotePhase::Start && (event.pitch_hz - 41.2).abs() < 2.0)
+    );
+    for block in 30..60 {
+        events.extend(
+            detector
+                .detect(debug_keyboard_samples(0, block * DEBUG_FRAME_SAMPLES as u64).into_iter()),
+        );
+    }
+    assert!(events.iter().any(|event| event.phase == NotePhase::End));
+}
+// /\ AI_CODE /\
+
 #[derive(Resource)]
 /// Shared event channel and lifetime handles for the input worker.
 ///
@@ -34,6 +246,9 @@ pub(crate) struct InstrumentStream {
     pub(crate) events: Mutex<Receiver<InstrumentEvent>>,
     pub(crate) diagnostics: Mutex<Receiver<DiagnosticFrame>>,
     pub(crate) diagnostics_enabled: Arc<AtomicBool>,
+    // \/ AI_CODE \/
+    pub(crate) debug_keyboard: DebugKeyboardNotes,
+    // /\ AI_CODE /\
     pub(crate) input_levels: InputLevels,
     pub(crate) monitor_mixer: MonitorMixer,
     pub(crate) recording_commands: Sender<RecordingCommand>,
@@ -159,14 +374,28 @@ impl InputLevels {
 
 /// AI_CODE
 pub(crate) struct AudioInput {
-    pub(crate) _stream: cpal::Stream,
-    pub(crate) frames: Receiver<Vec<f32>>,
+    // \/ AI_CODE \/
+    source: AudioInputSource,
+    // /\ AI_CODE /\
     pub(crate) detector: AudioDetector,
     pub(crate) instrument: Instrument,
     pub(crate) open_frequencies: Vec<f32>,
     pub(crate) sample_rate: u32,
 }
 
+// \/ AI_CODE \/
+/// Source of audio blocks processed by the instrument worker. AI_CODE
+enum AudioInputSource {
+    Device {
+        _stream: cpal::Stream,
+        frames: Receiver<Vec<f32>>,
+    },
+    Keyboard {
+        next_frame: Instant,
+        sample_index: u64,
+    },
+}
+// /\ AI_CODE /\
 /// Shared bounded audio rings used to monitor live audio inputs.
 ///
 /// AI_CODE
@@ -389,6 +618,9 @@ pub(crate) fn spawn_instrument_thread(
     sender: Sender<InstrumentEvent>,
     diagnostic_sender: SyncSender<DiagnosticFrame>,
     diagnostics_enabled: Arc<AtomicBool>,
+    // \/ AI_CODE \/
+    debug_keyboard: DebugKeyboardNotes,
+    // /\ AI_CODE /\
     config: InputConfig,
     input_levels: InputLevels,
     monitor_mixer: MonitorMixer,
@@ -426,6 +658,33 @@ pub(crate) fn spawn_instrument_thread(
         for (index, slot) in config.slots.iter().enumerate() {
             match slot.kind {
                 InstrumentKind::Strings | InstrumentKind::Voice => {
+                    // \/ AI_CODE \/
+                    if slot.kind == InstrumentKind::Strings
+                        && slot.device.as_deref() == Some(DEBUG_KEYBOARD_DEVICE)
+                    {
+                        let open_frequencies = slot.open_frequencies();
+                        streams.push(AudioInput {
+                            source: AudioInputSource::Keyboard {
+                                next_frame: Instant::now(),
+                                sample_index: 0,
+                            },
+                            detector: AudioDetector::new(
+                                slot.kind,
+                                &open_frequencies,
+                                slot.detector,
+                                DEBUG_SAMPLE_RATE as f32,
+                            ),
+                            instrument: Instrument {
+                                slot: index,
+                                kind: slot.kind,
+                                strings: open_frequencies.len() as u8,
+                            },
+                            open_frequencies,
+                            sample_rate: DEBUG_SAMPLE_RATE,
+                        });
+                        continue;
+                    }
+                    // /\ AI_CODE /\
                     match monitor_mixer
                         .source(index)
                         .ok_or_else(|| "monitor source is unavailable".to_string())
@@ -503,7 +762,29 @@ pub(crate) fn spawn_instrument_thread(
                     stopping = true;
                     break;
                 }
-                if let Ok(frame) = input.frames.try_recv() {
+                // \/ AI_CODE \/
+                let frame = match &mut input.source {
+                    AudioInputSource::Device { frames, .. } => frames.try_recv().ok(),
+                    AudioInputSource::Keyboard {
+                        next_frame,
+                        sample_index,
+                    } => {
+                        let now = Instant::now();
+                        if now >= *next_frame {
+                            *next_frame = now + Duration::from_millis(10);
+                            let frame = debug_keyboard_samples(
+                                debug_keyboard.0.load(Ordering::Acquire),
+                                *sample_index,
+                            );
+                            *sample_index += DEBUG_FRAME_SAMPLES as u64;
+                            Some(frame)
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(frame) = frame {
+                    // /\ AI_CODE /\
                     processed_frame = true;
                     if stop_receiver.try_recv().is_ok() {
                         stopping = true;
@@ -673,8 +954,12 @@ fn open_audio_input(
         slot.kind
     );
     Ok(AudioInput {
-        _stream: stream,
-        frames: frame_receiver,
+        // \/ AI_CODE \/
+        source: AudioInputSource::Device {
+            _stream: stream,
+            frames: frame_receiver,
+        },
+        // /\ AI_CODE /\
         detector: AudioDetector::new(
             slot.kind,
             &open_frequencies,

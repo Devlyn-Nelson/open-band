@@ -24,10 +24,14 @@ pub(crate) fn run() {
     let (stop_sender, stop_receiver) = mpsc::channel();
     let (diagnostic_sender, diagnostic_receiver) = std::sync::mpsc::sync_channel(64);
     let diagnostics_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // \/ AI_CODE \/
+    let debug_keyboard = DebugKeyboardNotes::default();
+    // /\ AI_CODE /\
     let input_thread = spawn_instrument_thread(
         sender.clone(),
         diagnostic_sender,
         diagnostics_enabled.clone(),
+        debug_keyboard.clone(),
         input_config_from_settings(&settings),
         input_levels.clone(),
         monitor_mixer.clone(),
@@ -50,6 +54,7 @@ pub(crate) fn run() {
             events: Mutex::new(receiver),
             diagnostics: Mutex::new(diagnostic_receiver),
             diagnostics_enabled,
+            debug_keyboard: debug_keyboard.clone(),
             input_levels,
             monitor_mixer,
             recording_commands,
@@ -60,6 +65,10 @@ pub(crate) fn run() {
         })
         // /\ AI_CODE /\
         .init_resource::<MenuSelection>()
+        // \/ AI_CODE \/
+        .insert_resource(debug_keyboard)
+        .add_systems(Update, update_debug_keyboard)
+        // /\ AI_CODE /\
         .init_resource::<RecordingMenu>()
         .insert_resource(Calibration {
             selected: 0,

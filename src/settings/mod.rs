@@ -233,8 +233,16 @@ pub(crate) fn scan_devices(settings: &PersistentSettings) -> DeviceSelection {
         settings.slots.clone()
     };
 
+    // \/ AI_CODE \/
+    let mut string_devices = audio_devices.clone();
+    string_devices.push(DeviceChoice {
+        id: DEBUG_KEYBOARD_DEVICE.into(),
+        label: "Debug Keyboard (E1 A1 D2 G2)".into(),
+    });
+    // /\ AI_CODE /\
     DeviceSelection {
         audio_devices,
+        string_devices,
         midi_devices,
         tuning_library: load_tuning_library(),
         kit_library: load_kit_library(),
