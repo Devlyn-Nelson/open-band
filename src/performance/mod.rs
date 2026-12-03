@@ -9,8 +9,8 @@
 //! notation-only data intentionally never reach the runtime events.
 //!
 //! Score navigation is expanded into a linear sequence of source spans before events
-//! are timed. Tempo-expression compilation and track-to-instrument binding are later
-//! plan steps.
+//! are timed. Bound string tracks can then be adapted to runtime tunings with
+//! source-referenced compatibility reports.
 
 // Consumed only by its own tests until gameplay systems adopt the compiled
 // performance in later plan steps (plans/gameplay.md §5-§7).
@@ -234,6 +234,70 @@ impl RuntimeBindingReport {
     }
 }
 
+/// Preference used when a score pitch is not playable at exact pitch on the runtime tuning.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TuningConversionPolicy {
+    /// Minimize absolute semitone deviation, then fret displacement.
+    #[default]
+    ExactPitch,
+    /// Prefer remaining in the written octave before minimizing pitch deviation.
+    OctavePreserving,
+    /// Apply the recommended global shift (unless overridden) to maximize exact-pitch hits.
+    MaximumPlayability,
+}
+
+/// Player-selected policy for adapting string targets to a bound runtime tuning.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TuningConversionOptions {
+    pub(crate) policy: TuningConversionPolicy,
+    /// Overrides the performance shift for all pitched targets. Otherwise, a nonzero
+    /// performance shift is retained, and `MaximumPlayability` may apply its recommendation
+    /// when the performance shift is zero.
+    pub(crate) global_transposition_semitones: Option<i16>,
+}
+
+/// One source-referenced decision made while adapting a score note to a runtime tuning.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TuningConversionDecision {
+    pub(crate) source: SourceRef,
+    pub(crate) written_midi: u8,
+    pub(crate) requested_midi: Option<u8>,
+    pub(crate) runtime_midi: Option<u8>,
+    /// Difference between the runtime pitch and the authored score pitch.
+    pub(crate) pitch_deviation_semitones: Option<i16>,
+    /// Difference introduced by tuning conversion after the selected global transposition.
+    pub(crate) tuning_deviation_semitones: Option<i16>,
+    pub(crate) score_string: usize,
+    pub(crate) score_fret: u8,
+    pub(crate) runtime_string: Option<usize>,
+    pub(crate) runtime_fret: Option<u8>,
+}
+
+/// Compatibility and conversion results for one bound string track.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TuningConversionReport {
+    pub(crate) track_index: usize,
+    pub(crate) selected_policy: TuningConversionPolicy,
+    pub(crate) selected_global_transposition_semitones: i16,
+    pub(crate) exact_pitch_playable_notes: usize,
+    pub(crate) converted_notes: usize,
+    pub(crate) outside_target_range_notes: usize,
+    pub(crate) notes_requiring_transposition: usize,
+    pub(crate) alternate_positions: usize,
+    pub(crate) total_absolute_pitch_deviation: usize,
+    pub(crate) recommended_global_transposition_semitones: Option<i16>,
+    pub(crate) recommended_playable_notes: usize,
+    pub(crate) decisions: Vec<TuningConversionDecision>,
+}
+
 /// A non-fatal problem found while compiling, pointing at the score event it concerns
 /// when one is identifiable.
 ///
@@ -264,6 +328,10 @@ pub(crate) struct Performance {
     ///
     /// AI_CODE
     pub(crate) binding_report: Option<RuntimeBindingReport>,
+    /// Per-string-track compatibility and conversion decisions when slot binding is used.
+    ///
+    /// AI_CODE
+    pub(crate) tuning_conversion_reports: Vec<TuningConversionReport>,
 }
 
 /// Performance-only tempo and key choices. These values are never written back to the
@@ -767,6 +835,7 @@ pub(crate) fn compile_performance_with_options(
         options,
         // \/ AI_CODE \/
         binding_report: None,
+        tuning_conversion_reports: Vec::new(),
         // /\ AI_CODE /\
     })
 }
@@ -784,8 +853,121 @@ pub(crate) fn compile_performance_with_bindings(
     slots: &[InstrumentSlot],
     overrides: &[TrackBindingOverride],
 ) -> Result<Performance, Vec<String>> {
-    let mut performance = compile_performance_with_options(chart, options)?;
-    performance.binding_report = Some(bind_score_tracks(chart, slots, overrides));
+    compile_performance_with_tuning_conversion(
+        chart,
+        options,
+        slots,
+        overrides,
+        TuningConversionOptions::default(),
+    )
+}
+
+/// Compile and bind gameplay data, converting string targets to each slot's tuning.
+///
+/// The selected `PerformanceOptions::transposition_semitones` is applied against the
+/// runtime tuning for bound strings, so notes are not dropped merely because the same
+/// pitch cannot be played in the score's intended tuning.
+///
+/// AI_CODE
+pub(crate) fn compile_performance_with_tuning_conversion(
+    chart: &Chart,
+    options: PerformanceOptions,
+    slots: &[InstrumentSlot],
+    overrides: &[TrackBindingOverride],
+    conversion_options: TuningConversionOptions,
+) -> Result<Performance, Vec<String>> {
+    if !(-127..=127).contains(&options.transposition_semitones) {
+        return Err(vec![
+            "performance transposition must be between -127 and 127 semitones".into(),
+        ]);
+    }
+    let score_options = PerformanceOptions {
+        tempo_scale: options.tempo_scale,
+        transposition_semitones: 0,
+    };
+    let mut performance = compile_performance_with_options(chart, score_options)?;
+    let binding_report = bind_score_tracks(chart, slots, overrides);
+    let (recommended_shift, recommended_count) =
+        recommend_global_transposition(chart, &performance, &binding_report.bindings);
+    let global_transposition = conversion_options
+        .global_transposition_semitones
+        .unwrap_or_else(|| {
+            if conversion_options.policy == TuningConversionPolicy::MaximumPlayability
+                && options.transposition_semitones == 0
+            {
+                recommended_shift.unwrap_or(0)
+            } else {
+                options.transposition_semitones
+            }
+        });
+    if !(-127..=127).contains(&global_transposition) {
+        return Err(vec![
+            "tuning conversion transposition must be between -127 and 127 semitones".into(),
+        ]);
+    }
+    if global_transposition != 0 {
+        performance.warnings.push(PerformanceWarning {
+            message: format!(
+                "global transposition of {global_transposition:+} semitones applied to runtime performance"
+            ),
+            source: None,
+        });
+    }
+    let mut converted_tracks = std::collections::HashSet::new();
+    for binding in &binding_report.bindings {
+        if chart
+            .tracks
+            .get(binding.track_index)
+            .is_none_or(|track| track.kind != InstrumentKind::Strings)
+        {
+            continue;
+        }
+        let Some(runtime_tuning) = binding.runtime_tuning.as_ref() else {
+            continue;
+        };
+        let Ok(runtime_open_midi) = runtime_tuning.open_midi() else {
+            continue;
+        };
+        let Some(runtime_track) = performance
+            .tracks
+            .iter_mut()
+            .find(|track| track.track_index == binding.track_index)
+        else {
+            continue;
+        };
+        let (report, warnings) = convert_string_track(
+            chart,
+            binding.track_index,
+            &runtime_open_midi,
+            runtime_tuning,
+            &mut runtime_track.events,
+            global_transposition,
+            conversion_options.policy,
+            recommended_shift,
+            recommended_count,
+        );
+        performance.warnings.extend(warnings);
+        performance.tuning_conversion_reports.push(report);
+        converted_tracks.insert(binding.track_index);
+    }
+    for track in &mut performance.tracks {
+        if converted_tracks.contains(&track.track_index) {
+            continue;
+        }
+        let events = std::mem::take(&mut track.events);
+        track.events = apply_transposition(
+            chart,
+            track.track_index,
+            events,
+            global_transposition,
+            &mut performance.warnings,
+        );
+    }
+    performance.options = PerformanceOptions {
+        tempo_scale: options.tempo_scale,
+        transposition_semitones: global_transposition,
+    };
+    performance.binding_report = Some(binding_report);
     Ok(performance)
 }
 
@@ -825,6 +1007,7 @@ fn failed_performance(
         options,
         // \/ AI_CODE \/
         binding_report: None,
+        tuning_conversion_reports: Vec::new(),
         // /\ AI_CODE /\
     }
 }
@@ -1104,7 +1287,7 @@ fn explicit_selector_matches(track: &ChartTrack, slot: &InstrumentSlot) -> bool 
             .is_none_or(|track_role| slot.role.as_ref() == Some(track_role))
 }
 
-/// Check the exact-pitch and kit-piece compatibility baseline for one slot.
+/// Validate instrument kind and setup data; pitch adaptation is handled after binding.
 ///
 /// AI_CODE
 fn slot_compatibility(track: &ChartTrack, slot: &InstrumentSlot) -> Result<(), String> {
@@ -1120,25 +1303,21 @@ fn slot_compatibility(track: &ChartTrack, slot: &InstrumentSlot) -> Result<(), S
                 .tuning
                 .as_ref()
                 .ok_or_else(|| "score track has no embedded tuning".to_string())?;
-            expected
+            let score_open_midi = expected
                 .open_midi()
                 .map_err(|error| format!("score tuning is invalid: {error}"))?;
+            if score_open_midi.is_empty() {
+                return Err("score tuning has no strings".into());
+            }
             let runtime = slot
                 .tuning
                 .as_ref()
                 .ok_or_else(|| "runtime slot has no tuning".to_string())?;
-            let open_midi = runtime
+            let runtime_open_midi = runtime
                 .open_midi()
                 .map_err(|error| format!("runtime tuning is invalid: {error}"))?;
-            for (event_index, event) in track.notes.iter().enumerate() {
-                if let NoteContent::Pitched { note, .. } = event.content
-                    && best_string_fret(note, &open_midi, 0, None).is_none()
-                {
-                    return Err(format!(
-                        "runtime tuning cannot play score event {event_index} ({}) at exact pitch",
-                        midi_note_name(note)
-                    ));
-                }
+            if runtime_open_midi.is_empty() {
+                return Err("runtime tuning has no strings".into());
             }
             Ok(())
         }
@@ -1175,6 +1354,480 @@ fn slot_compatibility(track: &ChartTrack, slot: &InstrumentSlot) -> Result<(), S
         }
         InstrumentKind::Voice => Ok(()),
     }
+}
+
+/// One candidate fingering on a runtime tuning.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TuningPositionCandidate {
+    midi: u8,
+    string: usize,
+    fret: u8,
+}
+
+/// A compiled event and the equally ranked runtime positions it may use.
+///
+/// AI_CODE
+struct PendingTuningConversion {
+    event: RuntimeEvent,
+    written_midi: u8,
+    requested_midi: u8,
+    decision_index: usize,
+    candidates: Vec<TuningPositionCandidate>,
+}
+
+/// Dynamic-programming state used to minimize string changes after pitch and fret costs.
+///
+/// AI_CODE
+struct TuningPathState {
+    string_changes: usize,
+    choices: Vec<usize>,
+}
+
+/// Convert each string target to a runtime tuning and retain source-referenced decisions.
+///
+/// AI_CODE
+#[allow(clippy::too_many_arguments)]
+fn convert_string_track(
+    chart: &Chart,
+    track_index: usize,
+    runtime_open_midi: &[u8],
+    runtime_tuning: &Tuning,
+    events: &mut Vec<RuntimeEvent>,
+    global_transposition: i16,
+    policy: TuningConversionPolicy,
+    recommended_global_transposition: Option<i16>,
+    recommended_playable_notes: usize,
+) -> (TuningConversionReport, Vec<PerformanceWarning>) {
+    let score_track = &chart.tracks[track_index];
+    let capo = score_track.capo.unwrap_or(0);
+    let mut warnings = Vec::new();
+    let mut passthrough = Vec::new();
+    let mut pending = Vec::new();
+    let mut decisions = Vec::new();
+    let mut exact_pitch_playable_notes = 0;
+    let mut outside_target_range_notes = 0;
+
+    for event in std::mem::take(events) {
+        let RuntimeTarget::Strings(target) = &event.target else {
+            passthrough.push(event);
+            continue;
+        };
+        let written_midi = source_note_pitch(chart, &event.source).unwrap_or(target.midi);
+        let requested_midi = shift_midi(target.midi, global_transposition);
+        let decision_index = decisions.len();
+        let decision = TuningConversionDecision {
+            source: event.source.clone(),
+            written_midi,
+            requested_midi,
+            runtime_midi: None,
+            pitch_deviation_semitones: None,
+            tuning_deviation_semitones: None,
+            score_string: target.string,
+            score_fret: target.fret,
+            runtime_string: None,
+            runtime_fret: None,
+        };
+
+        let Some(requested_midi) = requested_midi else {
+            outside_target_range_notes += 1;
+            warnings.push(PerformanceWarning {
+                message: format!(
+                    "selected global transposition moves score pitch {} outside MIDI range",
+                    midi_note_name(target.midi)
+                ),
+                source: Some(event.source.clone()),
+            });
+            decisions.push(decision);
+            continue;
+        };
+        let candidates = runtime_tuning_positions(runtime_open_midi, capo);
+        let exact_pitch_playable = candidates
+            .iter()
+            .any(|candidate| candidate.midi == requested_midi);
+        if exact_pitch_playable {
+            exact_pitch_playable_notes += 1;
+        } else {
+            outside_target_range_notes += 1;
+        }
+        let hints = source_string_hints(chart, &event.source);
+        let mut ranked = candidates
+            .into_iter()
+            .map(|candidate| {
+                let rank = tuning_candidate_rank(candidate, requested_midi, target.fret, policy);
+                (rank, candidate)
+            })
+            .collect::<Vec<_>>();
+        let hint_position = exact_pitch_playable
+            .then(|| hinted_runtime_positions(&ranked, requested_midi, hints))
+            .flatten();
+        if let Some(position) = hint_position {
+            ranked.retain(|(_, candidate)| {
+                candidate.midi == requested_midi
+                    && candidate.string == position.string
+                    && candidate.fret == position.fret
+            });
+        } else if let Some(best_rank) = ranked.iter().map(|(rank, _)| *rank).min() {
+            ranked.retain(|(rank, _)| *rank == best_rank);
+        }
+        let mut candidates = ranked
+            .into_iter()
+            .map(|(_, candidate)| candidate)
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|candidate| (candidate.string, candidate.fret, candidate.midi));
+
+        if candidates.is_empty() {
+            warnings.push(PerformanceWarning {
+                message: format!(
+                    "runtime tuning {} has no playable target for score pitch {}",
+                    runtime_tuning.strings.join("-"),
+                    midi_note_name(requested_midi)
+                ),
+                source: Some(event.source.clone()),
+            });
+            decisions.push(decision);
+            continue;
+        }
+
+        pending.push(PendingTuningConversion {
+            event,
+            written_midi,
+            requested_midi,
+            decision_index,
+            candidates,
+        });
+        decisions.push(decision);
+    }
+
+    let choices = choose_tuning_path(&pending);
+    let mut converted = Vec::with_capacity(pending.len() + passthrough.len());
+    let mut converted_notes = 0;
+    let mut notes_requiring_transposition = 0;
+    let mut alternate_positions = 0;
+    let mut total_absolute_pitch_deviation = 0;
+    for (pending_index, mut note) in pending.into_iter().enumerate() {
+        let Some(candidate_index) = choices.get(pending_index).copied() else {
+            continue;
+        };
+        let candidate = note.candidates[candidate_index];
+        let old_midi = match &note.event.target {
+            RuntimeTarget::Strings(target) => target.midi,
+            _ => continue,
+        };
+        let tuning_deviation = i16::from(candidate.midi) - i16::from(note.requested_midi);
+        let pitch_deviation = i16::from(candidate.midi) - i16::from(note.written_midi);
+        let total_shift = i16::from(candidate.midi) - i16::from(old_midi);
+        if tuning_deviation != 0 {
+            converted_notes += 1;
+            warnings.push(PerformanceWarning {
+                message: format!(
+                    "runtime tuning converted {} to {} ({:+} semitones)",
+                    midi_note_name(note.requested_midi),
+                    midi_note_name(candidate.midi),
+                    tuning_deviation
+                ),
+                source: Some(note.event.source.clone()),
+            });
+        }
+        if pitch_deviation != 0 {
+            notes_requiring_transposition += 1;
+        }
+        total_absolute_pitch_deviation += pitch_deviation.unsigned_abs() as usize;
+        if let RuntimeTarget::Strings(target) = &mut note.event.target {
+            if target.string != candidate.string || target.fret != candidate.fret {
+                alternate_positions += 1;
+            }
+            target.midi = candidate.midi;
+            target.note_name = midi_note_name(candidate.midi);
+            target.frequency_hz = midi_to_frequency(candidate.midi);
+            target.string = candidate.string;
+            target.fret = candidate.fret;
+        }
+        if let RuntimeInputRule::Strings {
+            motion: Some(motion),
+            ..
+        } = &mut note.event.rule
+        {
+            if let Some(motion_midi) = shift_midi(motion.target, total_shift) {
+                motion.target = motion_midi;
+            } else {
+                warnings.push(PerformanceWarning {
+                    message:
+                        "runtime tuning conversion moves pitch-motion target outside MIDI range"
+                            .into(),
+                    source: Some(note.event.source.clone()),
+                });
+                if let RuntimeInputRule::Strings {
+                    motion: converted_motion,
+                    ..
+                } = &mut note.event.rule
+                {
+                    *converted_motion = None;
+                }
+            }
+        }
+        let decision = &mut decisions[note.decision_index];
+        decision.runtime_midi = Some(candidate.midi);
+        decision.pitch_deviation_semitones = Some(pitch_deviation);
+        decision.tuning_deviation_semitones = Some(tuning_deviation);
+        decision.runtime_string = Some(candidate.string);
+        decision.runtime_fret = Some(candidate.fret);
+        converted.push(note.event);
+    }
+    converted.extend(passthrough);
+    converted.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
+    *events = converted;
+
+    (
+        TuningConversionReport {
+            track_index,
+            selected_policy: policy,
+            selected_global_transposition_semitones: global_transposition,
+            exact_pitch_playable_notes,
+            converted_notes,
+            outside_target_range_notes,
+            notes_requiring_transposition,
+            alternate_positions,
+            total_absolute_pitch_deviation,
+            recommended_global_transposition_semitones: recommended_global_transposition,
+            recommended_playable_notes,
+            decisions,
+        },
+        warnings,
+    )
+}
+
+/// Enumerate playable notes on every runtime string through fret 24.
+///
+/// AI_CODE
+fn runtime_tuning_positions(open_midi: &[u8], capo: u8) -> Vec<TuningPositionCandidate> {
+    let mut candidates = Vec::new();
+    for (string, open) in open_midi.iter().enumerate() {
+        for fret in 0..=24_u8 {
+            let midi = u16::from(*open) + u16::from(capo) + u16::from(fret);
+            if midi <= 127 {
+                candidates.push(TuningPositionCandidate {
+                    midi: midi as u8,
+                    string,
+                    fret,
+                });
+            }
+        }
+    }
+    candidates
+}
+
+/// Rank candidate pitches by policy, pitch deviation, then fingering displacement.
+///
+/// AI_CODE
+fn tuning_candidate_rank(
+    candidate: TuningPositionCandidate,
+    requested_midi: u8,
+    score_fret: u8,
+    policy: TuningConversionPolicy,
+) -> (u16, u16, u16) {
+    let deviation = (i16::from(candidate.midi) - i16::from(requested_midi)).unsigned_abs();
+    let octave_distance =
+        (i16::from(candidate.midi / 12) - i16::from(requested_midi / 12)).unsigned_abs();
+    let preference = match policy {
+        TuningConversionPolicy::ExactPitch => 0,
+        TuningConversionPolicy::OctavePreserving => octave_distance,
+        TuningConversionPolicy::MaximumPlayability => u16::from(deviation != 0),
+    };
+    (
+        preference,
+        deviation,
+        u16::from(candidate.fret.abs_diff(score_fret)),
+    )
+}
+
+/// Return an exact-pitch position if it satisfies an authored string or fret preference.
+///
+/// AI_CODE
+fn hinted_runtime_positions(
+    candidates: &[((u16, u16, u16), TuningPositionCandidate)],
+    requested_midi: u8,
+    hints: (Option<usize>, Option<u8>),
+) -> Option<TuningPositionCandidate> {
+    let exact = candidates
+        .iter()
+        .map(|(_, candidate)| *candidate)
+        .filter(|candidate| candidate.midi == requested_midi)
+        .collect::<Vec<_>>();
+    if let Some(string) = hints.0
+        && let Some(candidate) = exact.iter().find(|candidate| candidate.string == string)
+    {
+        return Some(*candidate);
+    }
+    if let Some(fret) = hints.1
+        && let Some(candidate) = exact.iter().find(|candidate| candidate.fret == fret)
+    {
+        return Some(*candidate);
+    }
+    None
+}
+
+/// Select the minimum-change sequence among candidates tied on pitch and fret costs.
+///
+/// AI_CODE
+fn choose_tuning_path(notes: &[PendingTuningConversion]) -> Vec<usize> {
+    let Some(first) = notes.first() else {
+        return Vec::new();
+    };
+    let mut states = first
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(candidate_index, _)| TuningPathState {
+            string_changes: 0,
+            choices: vec![candidate_index],
+        })
+        .collect::<Vec<_>>();
+    for note_index in 1..notes.len() {
+        let previous = &notes[note_index - 1];
+        let current = &notes[note_index];
+        let same_chord = previous.event.chord.is_some()
+            && previous.event.chord == current.event.chord
+            && previous.event.start_seconds == current.event.start_seconds;
+        let mut next_states = Vec::with_capacity(current.candidates.len());
+        for (candidate_index, candidate) in current.candidates.iter().enumerate() {
+            let best_previous = states
+                .iter()
+                .enumerate()
+                .min_by_key(|(previous_index, state)| {
+                    let previous_candidate = previous.candidates[state.choices[note_index - 1]];
+                    (
+                        state.string_changes
+                            + usize::from(
+                                !same_chord && previous_candidate.string != candidate.string,
+                            ),
+                        &state.choices,
+                        *previous_index,
+                    )
+                });
+            if let Some((_, state)) = best_previous {
+                let previous_candidate = previous.candidates[state.choices[note_index - 1]];
+                let mut choices = state.choices.clone();
+                choices.push(candidate_index);
+                next_states.push(TuningPathState {
+                    string_changes: state.string_changes
+                        + usize::from(!same_chord && previous_candidate.string != candidate.string),
+                    choices,
+                });
+            }
+        }
+        states = next_states;
+    }
+    states
+        .into_iter()
+        .min_by(|left, right| {
+            left.string_changes
+                .cmp(&right.string_changes)
+                .then_with(|| left.choices.cmp(&right.choices))
+        })
+        .map_or_else(Vec::new, |state| state.choices)
+}
+
+/// Read the original authored pitch referenced by a compiled event.
+///
+/// AI_CODE
+fn source_note_pitch(chart: &Chart, source: &SourceRef) -> Option<u8> {
+    let SourceLocation::TrackNote { note_index } = source.location else {
+        return None;
+    };
+    let event = chart
+        .tracks
+        .get(source.track_index)?
+        .notes
+        .get(note_index)?;
+    match &event.content {
+        NoteContent::Pitched { note, .. } => Some(*note),
+        _ => None,
+    }
+}
+
+/// Read authored string/fret preferences for a compiled source event.
+///
+/// AI_CODE
+fn source_string_hints(chart: &Chart, source: &SourceRef) -> (Option<usize>, Option<u8>) {
+    let SourceLocation::TrackNote { note_index } = source.location else {
+        return (None, None);
+    };
+    chart
+        .tracks
+        .get(source.track_index)
+        .and_then(|track| track.notes.get(note_index))
+        .and_then(|event| event.performance.as_ref())
+        .map_or((None, None), |hints| {
+            (hints.preferred_string, hints.preferred_fret)
+        })
+}
+
+/// Recommend the smallest global shift that maximizes exact-pitch playability.
+///
+/// AI_CODE
+fn recommend_global_transposition(
+    chart: &Chart,
+    performance: &Performance,
+    bindings: &[RuntimeTrackBinding],
+) -> (Option<i16>, usize) {
+    let mut bound_tracks = Vec::new();
+    for binding in bindings {
+        let Some(track) = chart.tracks.get(binding.track_index) else {
+            continue;
+        };
+        if track.kind != InstrumentKind::Strings {
+            continue;
+        }
+        let Some(tuning) = binding.runtime_tuning.as_ref() else {
+            continue;
+        };
+        let Ok(open_midi) = tuning.open_midi() else {
+            continue;
+        };
+        let Some(runtime_track) = performance
+            .tracks
+            .iter()
+            .find(|runtime_track| runtime_track.track_index == binding.track_index)
+        else {
+            continue;
+        };
+        bound_tracks.push((track, open_midi, runtime_track));
+    }
+    if bound_tracks.is_empty() {
+        return (None, 0);
+    }
+    let mut best_shift = 0;
+    let mut best_count = 0;
+    let mut best_distance = i16::MAX;
+    for shift in -127_i16..=127 {
+        let playable = bound_tracks
+            .iter()
+            .map(|(track, open_midi, runtime_track)| {
+                runtime_track
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        let RuntimeTarget::Strings(target) = &event.target else {
+                            return false;
+                        };
+                        let Some(pitch) = shift_midi(target.midi, shift) else {
+                            return false;
+                        };
+                        best_string_fret(pitch, open_midi, track.capo.unwrap_or(0), None).is_some()
+                    })
+                    .count()
+            })
+            .sum::<usize>();
+        let distance = shift.abs();
+        if playable > best_count || (playable == best_count && distance < best_distance) {
+            best_count = playable;
+            best_shift = shift;
+            best_distance = distance;
+        }
+    }
+    (Some(best_shift), best_count)
 }
 
 /// Capture score-side and runtime-side setup without mutating either configuration.
@@ -3666,7 +4319,7 @@ fn reports_binding_failures_and_accepts_explicit_override() {
         "tracks": [{
             "name": "Bass", "kind": "strings",
             "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
-            "notes": [{ "start": 0, "length": 4, "note": "E1" }]
+            "notes": [{ "id": "note", "start": 0, "length": 4, "note": "E1" }]
         }]
     }"#,
     )
@@ -3675,18 +4328,30 @@ fn reports_binding_failures_and_accepts_explicit_override() {
     incompatible_slot.tuning = Some(Tuning {
         strings: vec!["F1".into(), "A1".into(), "D2".into(), "G2".into()],
     });
-    let incompatible = bind_score_tracks(&strings_chart, &[incompatible_slot], &[]);
+    let converted = compile_performance_with_bindings(
+        &strings_chart,
+        PerformanceOptions::default(),
+        &[incompatible_slot],
+        &[],
+    )
+    .unwrap();
+    assert!(converted.binding_report.as_ref().unwrap().is_ready());
+    let conversion = &converted.tuning_conversion_reports[0];
+    assert_eq!(conversion.exact_pitch_playable_notes, 0);
+    assert_eq!(conversion.outside_target_range_notes, 1);
+    assert_eq!(conversion.converted_notes, 1);
     assert_eq!(
-        incompatible.issues[0].kind,
-        RuntimeBindingIssueKind::Incompatible
+        conversion.decisions[0].runtime_midi,
+        Some(29),
+        "E1 should convert to the closest playable pitch, F1"
     );
-    assert!(
-        incompatible.issues[0]
-            .message
-            .contains("score tuning E1-A1-D2-G2")
-    );
-    assert!(incompatible.issues[0].message.contains("runtime tuning"));
-    assert_eq!(incompatible.issues[0].candidate_slot_indices, [0]);
+    assert!(converted.warnings.iter().any(|warning| {
+        warning
+            .source
+            .as_ref()
+            .and_then(|source| source.event_id.as_deref())
+            == Some("note")
+    }));
 
     let percussion_chart: Chart = serde_json::from_str(
         r#"{
@@ -3724,4 +4389,287 @@ fn reports_binding_failures_and_accepts_explicit_override() {
             .message
             .contains("runtime kit is missing required piece \"kick\"")
     );
+}
+
+/// Converts a five-string A tuning to standard tuning while preserving source pitches.
+///
+/// AI_CODE
+#[test]
+fn converts_five_string_tuning_and_reports_pitch_deviation_and_transposition() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Tuning conversion", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Five-string", "kind": "strings",
+            "tuning": { "strings": ["A0", "D1", "G1", "C2", "F2"] },
+            "notes": [
+                { "id": "low-a", "start": 0, "length": 4, "note": "A0" },
+                { "id": "d1", "start": 240, "length": 4, "note": "D1" },
+                { "id": "g1", "start": 480, "length": 4, "note": "G1" },
+                { "id": "c2", "start": 720, "length": 4, "note": "C2" },
+                { "id": "f2", "start": 960, "length": 4, "note": "F2" }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let original = serde_json::to_value(&chart).unwrap();
+    let slot = InstrumentSlot {
+        tuning: Some(Tuning {
+            strings: vec![
+                "B0".into(),
+                "E1".into(),
+                "A1".into(),
+                "D2".into(),
+                "G2".into(),
+            ],
+        }),
+        ..InstrumentSlot::default_for(InstrumentKind::Strings)
+    };
+    let performance = compile_performance_with_bindings(
+        &chart,
+        PerformanceOptions::default(),
+        &[slot.clone()],
+        &[],
+    )
+    .unwrap();
+
+    assert!(performance.binding_report.as_ref().unwrap().is_ready());
+    assert_eq!(serde_json::to_value(&chart).unwrap(), original);
+    let report = &performance.tuning_conversion_reports[0];
+    assert_eq!(report.exact_pitch_playable_notes, 4);
+    assert_eq!(report.converted_notes, 1);
+    assert_eq!(report.outside_target_range_notes, 1);
+    assert_eq!(report.notes_requiring_transposition, 1);
+    assert_eq!(report.recommended_global_transposition_semitones, Some(2));
+    assert_eq!(report.recommended_playable_notes, 5);
+    let low_note = report
+        .decisions
+        .iter()
+        .find(|decision| decision.source.event_id.as_deref() == Some("low-a"))
+        .unwrap();
+    assert_eq!(low_note.written_midi, 21);
+    assert_eq!(low_note.runtime_midi, Some(23));
+    assert_eq!(low_note.pitch_deviation_semitones, Some(2));
+    let RuntimeTarget::Strings(converted_low_note) = &performance.tracks[0].events[0].target else {
+        panic!("expected converted string target");
+    };
+    assert_eq!(converted_low_note.midi, 23);
+    assert!(performance.warnings.iter().any(|warning| {
+        warning
+            .source
+            .as_ref()
+            .is_some_and(|source| source.event_id.as_deref() == Some("low-a"))
+    }));
+
+    let accepted_shift = compile_performance_with_bindings(
+        &chart,
+        PerformanceOptions {
+            tempo_scale: 1.0,
+            transposition_semitones: 2,
+        },
+        std::slice::from_ref(&slot),
+        &[],
+    )
+    .unwrap();
+    let shifted_report = &accepted_shift.tuning_conversion_reports[0];
+    assert_eq!(shifted_report.selected_global_transposition_semitones, 2);
+    assert_eq!(shifted_report.exact_pitch_playable_notes, 5);
+    assert_eq!(shifted_report.converted_notes, 0);
+    assert_eq!(
+        shifted_report.recommended_global_transposition_semitones,
+        Some(2)
+    );
+
+    let maximum_playability = compile_performance_with_tuning_conversion(
+        &chart,
+        PerformanceOptions::default(),
+        std::slice::from_ref(&slot),
+        &[],
+        TuningConversionOptions {
+            policy: TuningConversionPolicy::MaximumPlayability,
+            global_transposition_semitones: None,
+        },
+    )
+    .unwrap();
+    let maximum_report = &maximum_playability.tuning_conversion_reports[0];
+    assert_eq!(maximum_report.selected_global_transposition_semitones, 2);
+    assert_eq!(maximum_report.exact_pitch_playable_notes, 5);
+    assert_eq!(maximum_playability.options.transposition_semitones, 2);
+    assert!(maximum_playability.warnings.iter().any(|warning| {
+        warning
+            .message
+            .contains("global transposition of +2 semitones")
+    }));
+
+    let adjusted_maximum = compile_performance_with_tuning_conversion(
+        &chart,
+        PerformanceOptions::default(),
+        std::slice::from_ref(&slot),
+        &[],
+        TuningConversionOptions {
+            policy: TuningConversionPolicy::MaximumPlayability,
+            global_transposition_semitones: Some(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        adjusted_maximum.tuning_conversion_reports[0].selected_global_transposition_semitones,
+        0
+    );
+    assert_eq!(
+        adjusted_maximum.tuning_conversion_reports[0].exact_pitch_playable_notes,
+        4
+    );
+    assert!(
+        compile_performance_with_tuning_conversion(
+            &chart,
+            PerformanceOptions::default(),
+            &[slot],
+            &[],
+            TuningConversionOptions {
+                policy: TuningConversionPolicy::MaximumPlayability,
+                global_transposition_semitones: Some(128),
+            },
+        )
+        .is_err()
+    );
+}
+
+/// Conversion policies and the fingering optimizer resolve octave and string choices deterministically.
+///
+/// AI_CODE
+#[test]
+fn tuning_conversion_policies_and_path_minimize_fingering_changes() {
+    let octave_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Octave policy", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Part", "kind": "strings",
+            "tuning": { "strings": ["C2"] },
+            "notes": [{ "id": "c4", "start": 0, "length": 4, "note": "C4" }]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let octave_slot = InstrumentSlot {
+        tuning: Some(Tuning {
+            strings: vec!["B1".into(), "B4".into()],
+        }),
+        ..InstrumentSlot::default_for(InstrumentKind::Strings)
+    };
+    let exact = compile_performance_with_tuning_conversion(
+        &octave_chart,
+        PerformanceOptions::default(),
+        std::slice::from_ref(&octave_slot),
+        &[],
+        TuningConversionOptions {
+            policy: TuningConversionPolicy::ExactPitch,
+            global_transposition_semitones: None,
+        },
+    )
+    .unwrap();
+    let octave_preserving = compile_performance_with_tuning_conversion(
+        &octave_chart,
+        PerformanceOptions::default(),
+        &[octave_slot],
+        &[],
+        TuningConversionOptions {
+            policy: TuningConversionPolicy::OctavePreserving,
+            global_transposition_semitones: None,
+        },
+    )
+    .unwrap();
+    let RuntimeTarget::Strings(exact_target) = &exact.tracks[0].events[0].target else {
+        panic!("expected exact-pitch preference target");
+    };
+    let RuntimeTarget::Strings(octave_target) = &octave_preserving.tracks[0].events[0].target
+    else {
+        panic!("expected octave-preserving target");
+    };
+    assert_eq!(exact_target.midi, 59);
+    assert_eq!(octave_target.midi, 71);
+    assert_eq!(
+        octave_preserving.tuning_conversion_reports[0].selected_policy,
+        TuningConversionPolicy::OctavePreserving
+    );
+
+    let fingering_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Fingering", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Part", "kind": "strings",
+            "tuning": { "strings": ["C3"] },
+            "notes": [
+                { "start": 0, "length": 4, "note": "C4" },
+                { "start": 480, "length": 4, "note": "D4" }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let fingering_slot = InstrumentSlot {
+        tuning: Some(Tuning {
+            strings: vec!["C2".into(), "C4".into()],
+        }),
+        ..InstrumentSlot::default_for(InstrumentKind::Strings)
+    };
+    let optimized = compile_performance_with_bindings(
+        &fingering_chart,
+        PerformanceOptions::default(),
+        &[fingering_slot],
+        &[],
+    )
+    .unwrap();
+    let positions = optimized.tracks[0]
+        .events
+        .iter()
+        .map(|event| match &event.target {
+            RuntimeTarget::Strings(target) => (target.string, target.fret),
+            _ => panic!("expected runtime string target"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [(1, 0), (1, 2)]);
+}
+
+/// A playable authored string/fret preference survives a runtime tuning conversion.
+///
+/// AI_CODE
+#[test]
+fn preserves_playable_string_and_fret_hints_during_tuning_conversion() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Tuning hint", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [{
+                "id": "hinted", "start": 0, "length": 4, "note": "E2",
+                "performance": { "preferred_string": 1, "preferred_fret": 7 }
+            }]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let slot = InstrumentSlot {
+        tuning: Some(Tuning {
+            strings: vec!["D1".into(), "A1".into(), "D2".into(), "G2".into()],
+        }),
+        ..InstrumentSlot::default_for(InstrumentKind::Strings)
+    };
+    let performance =
+        compile_performance_with_bindings(&chart, PerformanceOptions::default(), &[slot], &[])
+            .unwrap();
+    let RuntimeTarget::Strings(target) = &performance.tracks[0].events[0].target else {
+        panic!("expected runtime string target");
+    };
+    assert_eq!((target.midi, target.string, target.fret), (40, 1, 7));
 }

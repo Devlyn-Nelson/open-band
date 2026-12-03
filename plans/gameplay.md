@@ -3,7 +3,7 @@
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 
-**Progress: Parts 1, 2, 3, 4, and 4.1 complete.** The compiler lives in `src/performance/mod.rs`;
+**Progress: Parts 1, 2, 3, 4, 4.1, and 4.2 complete.** The compiler lives in `src/performance/mod.rs`;
 the authored chart remains unchanged.
 
 ### 1. Runtime model — Complete
@@ -80,33 +80,44 @@ events default to required unless explicitly marked optional.
   do not write them into the score chart.
 
 The runtime binding report keeps the score's embedded tuning/kit separate from the selected
-slot's runtime setup. Automatic string matching requires every authored pitch to be playable
-at exact pitch; percussion matching requires the runtime kit to contain the score pieces and
-roll targets used by the track. Ambiguous choices require an explicit track-to-slot override,
-which still undergoes kind and compatibility checks. Optional track/slot IDs and roles are
-matching metadata; display names are never used as identity.
+slot's runtime setup. String binding validates both tunings; individual pitch compatibility
+and best-effort adaptation are reported by Part 4.2. Percussion matching requires the runtime
+kit to contain the score pieces and roll targets used by the track. Ambiguous choices require
+an explicit track-to-slot override, which still undergoes kind and configuration checks.
+Optional track/slot IDs and roles are matching metadata; display names are never used as
+identity.
 
 ### 4.2. Best-effort tuning conversion
 
-- Treat the score tuning as the intended instrument setup, not as a requirement that the
+- [x] Treat the score tuning as the intended instrument setup, not as a requirement that the
   player owns that exact tuning.
-- Compare the score tuning with the selected runtime tuning and calculate a compatibility
+- [x] Compare the score tuning with the selected runtime tuning and calculate a compatibility
   report: playable notes, notes requiring alternate strings/frets, notes outside the target
   range, and notes requiring transposition.
-- For a song authored in a tuning such as five-string A0-D1-G1-C2-F2, provide a best-effort
+- [x] For a song authored in a tuning such as five-string A0-D1-G1-C2-F2, provide a best-effort
   conversion to a standard tuning such as B0-E1-A1-D2-G2. Preserve the sounding pitch when
   the target tuning can play it; otherwise choose the nearest playable octave/pitch and
   report the deviation rather than silently changing it.
-- Prefer a deterministic optimization over ad hoc per-note guesses: minimize total pitch
+- [x] Prefer a deterministic optimization over ad hoc per-note guesses: minimize total pitch
   deviation first, then fret displacement, then unnecessary string changes. Preserve
   explicit performance string/fret hints when they remain playable.
-- Keep the original score pitches and tuning unchanged. Store conversion decisions only in
+- [x] Keep the original score pitches and tuning unchanged. Store conversion decisions only in
   the compiled runtime chart, with source-event references and a user-visible warning list.
-- Support a user-selected global transposition as a fallback when the target tuning cannot
+- [x] Support a user-selected global transposition as a fallback when the target tuning cannot
   cover the score's range. Choose the smallest semitone shift that maximizes playable notes,
   then allow the player to accept or adjust it.
-- Make conversion policy configurable: exact-pitch preference, octave-preserving preference,
+- [x] Make conversion policy configurable: exact-pitch preference, octave-preserving preference,
   or maximum-playability preference. The default should favor preserving sounding pitch.
+
+The compiled report retains each authored pitch and source reference alongside the selected
+runtime pitch/string/fret, exact-pitch coverage, conversion counts, and pitch deviations.
+The default exact-pitch policy minimizes total semitone deviation, then fingering displacement;
+the octave-preserving policy favors keeping the written octave. Maximum-playability recommends
+and applies the smallest absolute global shift that maximizes exact-pitch coverage, unless the
+caller supplies an explicit shift override or already selected a nonzero performance
+transposition. The report exposes that recommendation so callers can accept it or recompile
+with an adjusted shift. Remaining fingering ties are resolved by minimizing string changes
+across the performed note sequence.
 
 ### 4.3. Optional tuning-change workflow
 
@@ -151,9 +162,10 @@ matching metadata; display names are never used as identity.
   difficulty/required defaults.
 - [x] Test score-track/runtime-slot binding for compatible, ambiguous, missing, and incompatible
   instruments.
-- Test tuning conversion with A0-D1-G1-C2-F2 to B0-E1-A1-D2-G2, including exact playable
+- [x] Test tuning conversion with A0-D1-G1-C2-F2 to B0-E1-A1-D2-G2, including exact playable
   notes, octave fallback, pitch-deviation reporting, global transposition, and preservation
-  of source-event references.
+  of source-event references, deterministic fingering optimization, and explicit hint
+  preservation.
 - Test tuning-menu decisions separately from conversion so choosing a runtime preset does not
   alter the score's embedded tuning.
 
