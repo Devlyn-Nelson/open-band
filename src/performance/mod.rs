@@ -18,9 +18,9 @@
 
 use crate::model::{
     Articulation, BendSpec, Chart, ChartEvent, ChartTrack, DynamicLevel, GraceKind, InstrumentKind,
-    NoteAttack, NoteContent, NoteDynamics, NoteTransition, PitchMotion, ScoreExpression,
-    ScoreMarker, best_string_fret, midi_note_name, midi_to_frequency, resolved_duration_ticks,
-    tie_content_matches,
+    NoteAttack, NoteContent, NoteDynamics, NoteTransition, PerformanceDifficulty, PitchMotion,
+    ScoreExpression, ScoreMarker, best_string_fret, midi_note_name, midi_to_frequency,
+    resolve_string_fret, resolved_duration_ticks, tie_content_matches,
 };
 
 /// Where in the authored score a compiled runtime event came from.
@@ -145,6 +145,10 @@ pub(crate) struct RuntimeEvent {
     pub(crate) articulations: Vec<Articulation>,
     /// Linear expressive level at the event onset, when inside a dynamic expression.
     pub(crate) expressive_level: Option<f32>,
+    /// Optional chart difficulty for downstream event selection.
+    pub(crate) difficulty: Option<PerformanceDifficulty>,
+    /// Whether this event is mandatory for scoring; defaults to true.
+    pub(crate) required: bool,
     /// Authored chord group ID shared by simultaneous targets compiled from one chord.
     pub(crate) chord: Option<String>,
     pub(crate) source: SourceRef,
@@ -1752,9 +1756,14 @@ fn compile_strings_track(
         };
         let hints = event.performance.as_ref();
         let preferred_string = hints.and_then(|hints| hints.preferred_string);
-        let Some((string, fret)) =
-            best_string_fret(*note, &open_midi, track.capo.unwrap_or(0), preferred_string)
-        else {
+        let preferred_fret = hints.and_then(|hints| hints.preferred_fret);
+        let Some((string, fret)) = resolve_string_fret(
+            *note,
+            &open_midi,
+            track.capo.unwrap_or(0),
+            preferred_string,
+            preferred_fret,
+        ) else {
             warnings.push(PerformanceWarning {
                 message: format!(
                     "strings track \"{}\" has unplayable note {}; skipping",
@@ -1765,6 +1774,17 @@ fn compile_strings_track(
             });
             continue;
         };
+        if preferred_string.is_some_and(|preferred| preferred != string)
+            || preferred_fret.is_some_and(|preferred| preferred != fret)
+        {
+            warnings.push(PerformanceWarning {
+                message: format!(
+                    "strings track \"{}\" cannot honor the preferred string/fret; using string {string}, fret {fret}",
+                    track.name
+                ),
+                source: Some(source_ref(track_index, location, event)),
+            });
+        }
         let (start_seconds, duration_seconds) =
             event_window(chart, &track.notes, index, tempo_curve);
         events.push(RuntimeEvent {
@@ -1789,6 +1809,8 @@ fn compile_strings_track(
             dynamic: event.dynamic,
             articulations: event.articulations.clone(),
             expressive_level: None,
+            difficulty: hints.and_then(|hints| hints.difficulty),
+            required: hints.and_then(|hints| hints.required).unwrap_or(true),
             chord: event.chord.clone(),
             source: source_ref(track_index, location, event),
         });
@@ -1854,6 +1876,30 @@ fn compile_percussion_track(
             });
             continue;
         }
+        let lane = hints.and_then(|hints| hints.lane);
+        let lane = match lane {
+            Some(lane) if lane >= kit.lanes => {
+                warnings.push(PerformanceWarning {
+                    message: format!(
+                        "percussion lane hint {lane} is outside the track kit's {} lanes; using the kit lane",
+                        kit.lanes
+                    ),
+                    source: Some(source_ref(track_index, location, event)),
+                });
+                kit_piece.lane
+            }
+            Some(_) if kit_piece.lane_span.is_some() => {
+                warnings.push(PerformanceWarning {
+                    message: format!(
+                        "percussion lane hint cannot override lane-spanning piece \"{piece}\""
+                    ),
+                    source: Some(source_ref(track_index, location, event)),
+                });
+                kit_piece.lane
+            }
+            Some(lane) => Some(lane),
+            None => kit_piece.lane,
+        };
         let (start_seconds, duration_seconds) =
             event_window(chart, &track.notes, index, tempo_curve);
         events.push(RuntimeEvent {
@@ -1861,7 +1907,7 @@ fn compile_percussion_track(
             duration_seconds,
             target: RuntimeTarget::Percussion(PercussionTarget {
                 piece: piece.clone(),
-                lane: kit_piece.lane,
+                lane,
                 lane_span: kit_piece.lane_span.clone(),
                 symbol: kit_piece.symbol.clone(),
             }),
@@ -1876,6 +1922,8 @@ fn compile_percussion_track(
             dynamic: event.dynamic,
             articulations: event.articulations.clone(),
             expressive_level: None,
+            difficulty: hints.and_then(|hints| hints.difficulty),
+            required: hints.and_then(|hints| hints.required).unwrap_or(true),
             chord: event.chord.clone(),
             source: source_ref(track_index, location, event),
         });
@@ -1999,6 +2047,15 @@ fn push_vocal_event(
         dynamic: event.dynamic,
         articulations: event.articulations.clone(),
         expressive_level: None,
+        difficulty: event
+            .performance
+            .as_ref()
+            .and_then(|hints| hints.difficulty),
+        required: event
+            .performance
+            .as_ref()
+            .and_then(|hints| hints.required)
+            .unwrap_or(true),
         chord: event.chord.clone(),
         source: source_ref(track_index, location, event),
     });
@@ -2086,6 +2143,64 @@ fn compiles_strings_track_into_timed_targets_with_source_refs() {
     assert_eq!(source.location, SourceLocation::TrackNote { note_index: 4 });
 }
 
+/// String/fret preferences, difficulty metadata, and required/optional state compile with
+/// deterministic fallbacks when a preference cannot be used.
+///
+/// AI_CODE
+#[test]
+fn applies_string_preferences_and_required_difficulty_hints() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "String hints", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [
+                { "id": "paired", "start": 0, "length": 4, "note": "E2",
+                  "performance": {
+                    "preferred_string": 1, "preferred_fret": 7,
+                    "difficulty": "hard", "required": false
+                  } },
+                { "id": "fret-only", "start": 960, "length": 4, "note": "F2",
+                  "performance": { "preferred_fret": 8 } },
+                { "id": "fallback", "start": 1920, "length": 4, "note": "G2",
+                  "performance": { "preferred_string": 99 } },
+                { "id": "fret-fallback", "start": 2880, "length": 4, "note": "F2",
+                  "performance": { "preferred_string": 99, "preferred_fret": 8 } }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let performance = compile_performance(&chart);
+    let events = &performance.tracks[0].events;
+    assert_eq!(events.len(), 4);
+    let targets = events
+        .iter()
+        .map(|event| match &event.target {
+            RuntimeTarget::Strings(target) => (target.string, target.fret),
+            _ => panic!("expected strings target"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(targets, vec![(1, 7), (1, 8), (0, 15), (1, 8)]);
+    assert_eq!(events[0].difficulty, Some(PerformanceDifficulty::Hard));
+    assert!(!events[0].required);
+    assert_eq!(events[1].difficulty, None);
+    assert!(events[1].required);
+    assert!(performance.warnings.iter().any(|warning| {
+        warning
+            .message
+            .contains("cannot honor the preferred string/fret")
+            && warning
+                .source
+                .as_ref()
+                .and_then(|source| source.event_id.as_deref())
+                == Some("fallback")
+    }));
+}
+
 /// Percussion compile: kit pieces resolve to lanes with roll/dynamics input rules, and
 /// unknown pieces are skipped with a source-referenced warning.
 ///
@@ -2149,6 +2264,61 @@ fn compiles_percussion_lanes_and_flags_unknown_pieces() {
     assert_eq!(
         warning.source.as_ref().unwrap().event_id.as_deref(),
         Some("p3")
+    );
+}
+
+/// A valid lane hint overrides the kit lane; invalid overrides fall back explicitly.
+///
+/// AI_CODE
+#[test]
+fn applies_percussion_lane_difficulty_and_required_hints() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Percussion hints", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [{
+            "name": "Drums", "kind": "percussion",
+            "kit": { "lanes": 4, "pieces": [
+                { "name": "snare", "trigger": "pad", "lane": 1 }
+            ] },
+            "notes": [
+                { "id": "override", "start": 0, "length": 4, "piece": "snare",
+                  "performance": { "lane": 2, "difficulty": "expert", "required": false } },
+                { "id": "invalid-lane", "start": 960, "length": 4, "piece": "snare",
+                  "performance": { "lane": 4 } }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let performance = compile_performance(&chart);
+    assert_eq!(chart.percussion_notes()[0].lane, Some(2));
+    let events = &performance.tracks[0].events;
+    assert_eq!(events.len(), 2);
+    let RuntimeTarget::Percussion(first_target) = &events[0].target else {
+        panic!("expected percussion target");
+    };
+    assert_eq!(first_target.lane, Some(2));
+    assert_eq!(events[0].difficulty, Some(PerformanceDifficulty::Expert));
+    assert!(!events[0].required);
+    let RuntimeTarget::Percussion(second_target) = &events[1].target else {
+        panic!("expected percussion target");
+    };
+    assert_eq!(second_target.lane, Some(1));
+    assert!(events[1].required);
+    assert_eq!(performance.warnings.len(), 1);
+    assert!(
+        performance.warnings[0]
+            .message
+            .contains("outside the track kit")
+    );
+    assert_eq!(
+        performance.warnings[0]
+            .source
+            .as_ref()
+            .and_then(|source| source.event_id.as_deref()),
+        Some("invalid-lane")
     );
 }
 

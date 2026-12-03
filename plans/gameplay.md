@@ -3,7 +3,7 @@
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 
-**Progress: Parts 1, 2, and 3 complete.** The compiler lives in `src/performance/mod.rs`;
+**Progress: Parts 1, 2, 3, and 4 complete.** The compiler lives in `src/performance/mod.rs`;
 the authored chart remains unchanged.
 
 ### 1. Runtime model — Complete
@@ -51,13 +51,19 @@ vocal pitches are transposed in the runtime model, with source-referenced warnin
 target becomes unplayable. Percussion kit triggers are left unchanged because they identify
 kit/device mappings rather than score pitches.
 
-### 4. Instrument performance hints
+### 4. Instrument performance hints — Complete
 
-- Resolve embedded score tunings and kits into playable string/fret and percussion targets.
-- Apply optional `performance` hints for preferred string/fret, attack, transition, bend,
+- [x] Resolve embedded score tunings and kits into playable string/fret and percussion targets.
+- [x] Apply optional `performance` hints for preferred string/fret, attack, transition, bend,
   roll, droll, lane, difficulty, and required/optional status.
-- Define deterministic defaults when hints are absent, based on pitch, tuning, kit, and
+- [x] Define deterministic defaults when hints are absent, based on pitch, tuning, kit, and
   instrument kind.
+
+The runtime compiler honors preferred string/fret pairs and valid percussion lane overrides,
+and preserves difficulty and required status on each runtime event. Unavailable string/fret
+preferences and invalid lane overrides produce source-referenced warnings and fall back to
+the deterministic tuning or kit mapping. Difficulty is retained for later event selection;
+events default to required unless explicitly marked optional.
 
 ### 4.1. Chart-track to runtime-instrument binding
 
@@ -132,6 +138,8 @@ kit/device mappings rather than score pitches.
 - [x] Test repeat and ending expansion, navigation errors, tempo curves, tuplets, voices, rests,
   chord timing, score-to-runtime source references, and hint fallback behavior.
 - [x] Test key transposition and tempo scaling without mutating the authored score.
+- [x] Test preferred-string/fret resolution, kit-lane overrides and fallbacks, and
+  difficulty/required defaults.
 - Test score-track/runtime-slot binding for compatible, ambiguous, missing, and incompatible
   instruments.
 - Test tuning conversion with A0-D1-G1-C2-F2 to B0-E1-A1-D2-G2, including exact playable

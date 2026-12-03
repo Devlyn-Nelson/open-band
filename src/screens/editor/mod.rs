@@ -820,7 +820,7 @@ fn replace_score_section(
                     }
                     value["piece"] = piece;
                 }
-                if let Some(fret) = performance.remove("preferred_fret") {
+                if let Some(fret) = performance.get("preferred_fret") {
                     let fret = fret.as_u64().filter(|fret| *fret <= 24).ok_or("Preferred fret must be 0-24")?;
                     let string = performance.get("preferred_string").and_then(|string| string.as_u64())
                         .and_then(|string| usize::try_from(string).ok()).ok_or("Choose a preferred string with the fret")?;
@@ -849,7 +849,7 @@ fn replace_score_section(
                         }
                         value["piece"] = piece;
                     }
-                    if let Some(fret) = fields.remove("preferred_fret") {
+                    if let Some(fret) = fields.get("preferred_fret") {
                         let fret = fret.as_u64().filter(|fret| *fret <= 24).ok_or("Preferred fret must be 0-24")?;
                         let string = fields.get("preferred_string").and_then(|string| string.as_u64())
                             .and_then(|string| usize::try_from(string).ok()).ok_or("Choose a preferred string with the fret")?;
@@ -1122,6 +1122,13 @@ fn score_section_performance_maps_frets_and_percussion() {
     let target = EditorTextTarget::ScorePerformance(EventSource::Track(0));
     replace_score_section(&mut document, target,
         r#"{"preferred_string":0,"preferred_fret":5,"attack":"tap","transition":"slide"}"#).unwrap();
+    assert_eq!(
+        document.chart.tracks[0].notes[0]
+            .performance
+            .as_ref()
+            .and_then(|hints| hints.preferred_fret),
+        Some(5)
+    );
     begin_score_section_edit(&mut document, target).unwrap();
     let form: serde_json::Value = serde_json::from_str(&document.text_entry.as_ref().unwrap().buffer).unwrap();
     assert_eq!(form["preferred_fret"], 5);

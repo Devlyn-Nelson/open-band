@@ -262,6 +262,17 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
         if combined {
             rows.push(section("PERFORMANCE"));
         }
+        rows.push(choices(
+            "Difficulty",
+            "/difficulty",
+            &["easy", "medium", "hard", "expert"],
+            true,
+        ));
+        rows.push(field(
+            "Required",
+            "/required",
+            FieldKind::Choices(vec![Value::Null, json!(false), json!(true)]),
+        ));
         if track.kind == InstrumentKind::Strings {
             let mut strings = vec![Value::Null];
             let mut frets = std::collections::BTreeSet::new();
@@ -362,6 +373,16 @@ fn fields(document: &EditorDocument, menu: &EventInspector) -> Vec<Field> {
             1.0,
         ));
         if track.kind == InstrumentKind::Percussion {
+            let lanes = track
+                .kit
+                .as_ref()
+                .map(|kit| {
+                    std::iter::once(Value::Null)
+                        .chain((0..kit.lanes).map(|lane| json!(lane)))
+                        .collect()
+                })
+                .unwrap_or_else(|| vec![Value::Null]);
+            rows.push(field("Lane override", "/lane", FieldKind::Choices(lanes)));
             let pieces = track
                 .kit
                 .as_ref()

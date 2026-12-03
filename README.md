@@ -714,6 +714,10 @@ String events may also describe notation and intended performance guidance:
   tab placement uses the selected open string. Current gameplay still treats that
   reference pitch as a pitched target and does not detect unpitched attacks separately.
 - `performance.preferred_string`: optional zero-based preferred-string index.
+- `performance.preferred_fret`: optional fret from `0` through `24`. When provided with
+  `preferred_string`, the pair should produce the written pitch (the editor enforces this).
+  Without a string hint, the runtime chooses the first string that can play the requested
+  fret; an unusable preference falls back with a source-linked warning.
 - `performance.attack`: `pluck` or `tap`; describes how the note starts.
 - `performance.transition`: `hammer_on`, `pull_off`, or `slide`; describes how the note connects
   from the preceding note.
@@ -736,10 +740,18 @@ String events may also describe notation and intended performance guidance:
   ID and ordered within a grace group. Grace events are pre-beat notation data and do not
   consume ordinary beat duration.
 
-These fields preserve `note` as the event's pitch and are ready for notation rendering.
-Gameplay playback and scoring for the techniques are not implemented yet. The current
-fret/note label mode is configured by `CHART_NOTE_DISPLAY` in `src/domain.rs` and supports
-`Fret`, `Note`, or `Both`.
+These fields preserve `note` as the event's pitch. The performance compiler resolves
+string/fret preferences into runtime targets, with source-linked warnings when a preference
+cannot be honored; gameplay feedback and scoring for the techniques remain future work.
+The current fret/note label mode is configured by `CHART_NOTE_DISPLAY` in `src/domain.rs`
+and supports `Fret`, `Note`, or `Both`.
+
+Performance events may also carry selection metadata:
+
+- `performance.difficulty`: `easy`, `medium`, `hard`, or `expert`; retained on the runtime
+  event for downstream difficulty selection.
+- `performance.required`: whether the event is mandatory for scoring. It defaults to
+  `true`; set it to `false` for optional events.
 
 Additional string notation/performance metadata includes:
 
@@ -782,6 +794,8 @@ and `articulations` fields described above, in addition to percussion-specific h
 ```
 
 - `performance.percussion_dynamics`: optional kit-specific `normal`, `accent`, or `ghost`.
+- `performance.lane`: optional zero-based lane override. It must be within the kit's lane
+  count; lane-spanning pieces keep their full-width behavior.
 - `performance.roll`: names the ending piece for a single-lane roll. The event's `piece` is the
   starting piece; using the same name describes a same-piece roll.
 - `performance.droll`: names the second piece for an alternating double-lane roll between `piece` and
@@ -795,7 +809,7 @@ The kit's `symbol` metadata determines notation roles such as tom, cymbal, hi-ha
 cross-stick independently of gameplay lanes.
 
 `performance.roll` and `performance.droll` are mutually exclusive and must reference pieces
-in the track's kit.
+in the track's kit. Invalid lane overrides fall back to the kit's lane with a warning.
 Roll rendering, hit generation, and scoring are not implemented yet.
 
 ### Voice

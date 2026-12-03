@@ -414,6 +414,18 @@ pub(crate) struct PitchMotion {
     pub(crate) target: u8,
 }
 
+/// Gameplay difficulty attached to a performance event.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PerformanceDifficulty {
+    Easy,
+    Medium,
+    Hard,
+    Expert,
+}
+
 /// Optional Open Band instructions for turning a written event into a playable target.
 /// These are deliberately separate from score pitch, rhythm, spelling, and notation.
 ///
@@ -423,6 +435,14 @@ pub(crate) struct PitchMotion {
 pub(crate) struct PerformanceHints {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preferred_string: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preferred_fret: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lane: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) difficulty: Option<PerformanceDifficulty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) required: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) attack: Option<NoteAttack>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,10 +486,21 @@ fn performance_hints_omit_defaults_and_round_trip() {
     assert!(defaults.preferred_string.is_none());
     assert!(!defaults.palm_mute);
     let hints: PerformanceHints = serde_json::from_str(
-        r#"{"preferred_string":0,"attack":"pluck","palm_mute":true,"vibrato":null}"#,
+        r#"{"preferred_string":0,"preferred_fret":5,"lane":1,"difficulty":"hard","required":false,"attack":"pluck","palm_mute":true,"vibrato":null}"#,
     ).unwrap();
     let compact = serde_json::to_value(&hints).unwrap();
-    assert_eq!(compact, serde_json::json!({"preferred_string":0,"attack":"pluck","palm_mute":true}));
+    assert_eq!(
+        compact,
+        serde_json::json!({
+            "preferred_string":0,
+            "preferred_fret":5,
+            "lane":1,
+            "difficulty":"hard",
+            "required":false,
+            "attack":"pluck",
+            "palm_mute":true
+        })
+    );
     assert_eq!(serde_json::from_value::<PerformanceHints>(compact).unwrap(), hints);
     let event: ChartEvent = serde_json::from_str(
         r#"{"start":0,"length":4,"note":60,"performance":{"preferred_string":0,"palm_mute":false,"attack":null}}"#,
@@ -478,6 +509,18 @@ fn performance_hints_omit_defaults_and_round_trip() {
     assert_eq!(value["performance"], serde_json::json!({"preferred_string":0}));
     let reloaded: ChartEvent = serde_json::from_value(value).unwrap();
     assert_eq!(reloaded.performance, event.performance);
+    assert!(
+        serde_json::from_str::<ChartEvent>(
+            r#"{"start":0,"length":4,"note":60,"performance":{"preferred_fret":25}}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<ChartEvent>(
+            r#"{"start":0,"length":4,"note":60,"performance":{"lane":0}}"#
+        )
+        .is_err()
+    );
 }
 
 /// Written pitch spelling retained alongside the sounding MIDI value so enharmonic names
@@ -1144,6 +1187,14 @@ struct PerformanceInput {
     #[serde(default)]
     preferred_string: Option<usize>,
     #[serde(default)]
+    preferred_fret: Option<u8>,
+    #[serde(default)]
+    lane: Option<usize>,
+    #[serde(default)]
+    difficulty: Option<PerformanceDifficulty>,
+    #[serde(default)]
+    required: Option<bool>,
+    #[serde(default)]
     attack: Option<NoteAttack>,
     #[serde(default)]
     transition: Option<NoteTransition>,
@@ -1176,6 +1227,9 @@ struct PerformanceInput {
 impl PerformanceInput {
     /// AI_CODE
     fn resolve(self) -> Result<PerformanceHints, String> {
+        if self.preferred_fret.is_some_and(|fret| fret > 24) {
+            return Err("preferred_fret must be between 0 and 24".into());
+        }
         let motion = self
             .motion
             .map(|motion| -> Result<PitchMotion, String> {
@@ -1190,6 +1244,10 @@ impl PerformanceInput {
         }
         Ok(PerformanceHints {
             preferred_string: self.preferred_string,
+            preferred_fret: self.preferred_fret,
+            lane: self.lane,
+            difficulty: self.difficulty,
+            required: self.required,
             attack: self.attack,
             transition: self.transition,
             bend: self.bend,
@@ -1231,7 +1289,8 @@ impl<'de> Deserialize<'de> for ChartEvent {
             if is_pitched
                 && (hints.percussion_dynamics.is_some()
                     || hints.roll.is_some()
-                    || hints.droll.is_some())
+                    || hints.droll.is_some()
+                    || hints.lane.is_some())
             {
                 return Err(de::Error::custom(
                     "pitched chart events cannot contain percussion performance hints",
@@ -1239,6 +1298,7 @@ impl<'de> Deserialize<'de> for ChartEvent {
             }
             if is_percussive
                 && (hints.preferred_string.is_some()
+                    || hints.preferred_fret.is_some()
                     || hints.attack.is_some()
                     || hints.transition.is_some()
                     || hints.bend.is_some()
@@ -1566,7 +1626,17 @@ impl Chart {
                     .performance
                     .as_ref()
                     .and_then(|hints| hints.preferred_string);
-                let Some((string, fret)) = best_string_fret(*note, &open_midi, track.capo.unwrap_or(0), preferred_string)
+                let preferred_fret = event
+                    .performance
+                    .as_ref()
+                    .and_then(|hints| hints.preferred_fret);
+                let Some((string, fret)) = resolve_string_fret(
+                    *note,
+                    &open_midi,
+                    track.capo.unwrap_or(0),
+                    preferred_string,
+                    preferred_fret,
+                )
                 else {
                     eprintln!(
                         "Skipping unplayable note {}: no string/fret in tuning",
@@ -1646,6 +1716,28 @@ impl Chart {
                         }
                     }
                 }
+                let lane = event
+                    .performance
+                    .as_ref()
+                    .and_then(|hints| hints.lane);
+                let lane = match lane {
+                    Some(lane) if lane >= kit.lanes => {
+                        eprintln!(
+                            "Ignoring lane hint {lane} on track {}: kit has {} lanes",
+                            track.name, kit.lanes
+                        );
+                        kit_piece.lane
+                    }
+                    Some(_) if kit_piece.lane_span.is_some() => {
+                        eprintln!(
+                            "Ignoring lane hint on track {}: piece {piece} spans all lanes",
+                            track.name
+                        );
+                        kit_piece.lane
+                    }
+                    Some(lane) => Some(lane),
+                    None => kit_piece.lane,
+                };
                 let duration_ticks = resolved_duration_ticks(&track.notes, index, self.resolution);
                 let start = self.tick_to_seconds(event.start);
                 let duration = self.tick_to_seconds(event.start + duration_ticks) - start;
@@ -1653,7 +1745,7 @@ impl Chart {
                     start,
                     duration,
                     piece: piece.clone(),
-                    lane: kit_piece.lane,
+                    lane,
                     lane_span_color: kit_piece.lane_span.clone(),
                     symbol: kit_piece.symbol.clone(),
                     dynamics: event
@@ -2025,13 +2117,16 @@ impl Chart {
                         Ok(open_midi) => {
                             for note in &track.notes {
                                 if let NoteContent::Pitched { note: pitch, .. } = &note.content
-                                    && best_string_fret(
+                                    && resolve_string_fret(
                                         *pitch,
                                         &open_midi,
                                         track.capo.unwrap_or(0),
                                         note.performance
                                             .as_ref()
                                             .and_then(|hints| hints.preferred_string),
+                                        note.performance
+                                            .as_ref()
+                                            .and_then(|hints| hints.preferred_fret),
                                     )
                                     .is_none()
                                 {
@@ -2111,6 +2206,34 @@ pub(crate) fn best_string_fret(
                 .find(|(candidate, _)| *candidate == string)
         })
         .or_else(|| candidates.into_iter().next())
+}
+
+/// Resolve preferred string/fret hints with deterministic tuning-order fallbacks.
+///
+/// AI_CODE
+pub(crate) fn resolve_string_fret(
+    midi_note: u8,
+    open_midi: &[u8],
+    capo: u8,
+    preferred_string: Option<usize>,
+    preferred_fret: Option<u8>,
+) -> Option<(usize, u8)> {
+    if let Some(string) = preferred_string
+        && let Some(open) = open_midi.get(string)
+    {
+        let fret = i16::from(midi_note) - i16::from(*open) - i16::from(capo);
+        if (0..=24).contains(&fret) {
+            return Some((string, fret as u8));
+        }
+    }
+    if let Some(fret) = preferred_fret
+        && let Some((string, _)) = open_midi.iter().enumerate().find(|(_, open)| {
+            i16::from(midi_note) - i16::from(**open) - i16::from(capo) == i16::from(fret)
+        })
+    {
+        return Some((string, fret));
+    }
+    best_string_fret(midi_note, open_midi, capo, preferred_string)
 }
 
 /// AI_CODE
@@ -2221,6 +2344,7 @@ fn string_techniques_parse_resolve_and_round_trip() {
                     "note": "E2",
                     "performance": {
                         "preferred_string": 0,
+                        "preferred_fret": 12,
                         "attack": "tap",
                         "transition": "slide",
                         "bend": { "semitones": 2.0, "release": true },
@@ -2234,6 +2358,7 @@ fn string_techniques_parse_resolve_and_round_trip() {
     .expect("string techniques chart should parse");
 
     let notes = chart.string_notes();
+    assert_eq!((notes[0].string, notes[0].fret), (0, 12));
     assert_eq!(notes[0].attack, Some(NoteAttack::Tap));
     assert_eq!(notes[0].transition, Some(NoteTransition::Slide));
     assert_eq!(
@@ -2254,6 +2379,7 @@ fn string_techniques_parse_resolve_and_round_trip() {
     );
 
     let serialized = serde_json::to_string(&chart).expect("techniques chart should serialize");
+    assert!(serialized.contains("\"preferred_fret\":12"));
     assert!(serialized.contains("\"attack\":\"tap\""));
     assert!(serialized.contains("\"transition\":\"slide\""));
     assert!(serialized.contains("\"target\":42"));
@@ -2315,6 +2441,10 @@ fn performance_hints_parse_resolve_and_round_trip() {
 
     let _typed_hint = PerformanceHints {
         preferred_string: Some(1),
+        preferred_fret: Some(3),
+        lane: None,
+        difficulty: Some(PerformanceDifficulty::Hard),
+        required: Some(false),
         attack: Some(NoteAttack::Tap),
         transition: None,
         bend: None,
