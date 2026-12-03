@@ -2077,6 +2077,11 @@ impl Chart {
             }
         }
         // \/ AI_CODE \/
+        for warning in crate::performance::tempo_curve_validation_errors(self) {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
         warnings.extend(crate::performance::navigation_validation_errors(self));
         // /\ AI_CODE /\
         warnings

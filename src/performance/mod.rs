@@ -17,9 +17,10 @@
 #![allow(dead_code)]
 
 use crate::model::{
-    BendSpec, Chart, ChartEvent, ChartTrack, GraceKind, InstrumentKind, NoteAttack, NoteContent,
-    NoteDynamics, NoteTransition, PitchMotion, ScoreMarker, best_string_fret, midi_note_name,
-    midi_to_frequency, resolved_duration_ticks, tie_content_matches,
+    Articulation, BendSpec, Chart, ChartEvent, ChartTrack, DynamicLevel, GraceKind, InstrumentKind,
+    NoteAttack, NoteContent, NoteDynamics, NoteTransition, PitchMotion, ScoreExpression,
+    ScoreMarker, best_string_fret, midi_note_name, midi_to_frequency, resolved_duration_ticks,
+    tie_content_matches,
 };
 
 /// Where in the authored score a compiled runtime event came from.
@@ -139,6 +140,11 @@ pub(crate) struct RuntimeEvent {
     pub(crate) rule: RuntimeInputRule,
     /// Grace-note kind when this target is performed as a grace note.
     pub(crate) grace: Option<GraceKind>,
+    /// Written dynamic and articulations retained when gameplay/scoring needs them.
+    pub(crate) dynamic: Option<DynamicLevel>,
+    pub(crate) articulations: Vec<Articulation>,
+    /// Linear expressive level at the event onset, when inside a dynamic expression.
+    pub(crate) expressive_level: Option<f32>,
     /// Authored chord group ID shared by simultaneous targets compiled from one chord.
     pub(crate) chord: Option<String>,
     pub(crate) source: SourceRef,
@@ -179,6 +185,358 @@ pub(crate) struct Performance {
     pub(crate) warnings: Vec<PerformanceWarning>,
     pub(crate) rehearsal_marks: Vec<RuntimeRehearsalMark>,
     pub(crate) phrase_spans: Vec<RuntimePhraseSpan>,
+    pub(crate) expression_spans: Vec<RuntimeExpressionSpan>,
+    pub(crate) tempo_curve: Option<PerformanceTempoCurve>,
+    pub(crate) options: PerformanceOptions,
+}
+
+/// Performance-only tempo and key choices. These values are never written back to the
+/// authored chart.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PerformanceOptions {
+    /// Multiplies every compiled tempo; values above one play faster.
+    pub(crate) tempo_scale: f32,
+    /// Semitone interval applied to pitched runtime targets, within -127..=127.
+    pub(crate) transposition_semitones: i16,
+}
+
+impl Default for PerformanceOptions {
+    fn default() -> Self {
+        Self {
+            tempo_scale: 1.0,
+            transposition_semitones: 0,
+        }
+    }
+}
+
+/// Runtime tempo-change point. Tempo-map changes are step changes; accelerando and
+/// ritardando ranges are represented separately as linear-BPM ramps.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RuntimeTempoChange {
+    pub(crate) start_tick: u32,
+    pub(crate) bpm: f32,
+}
+
+/// Runtime linear-BPM tempo ramp compiled from an accelerando or ritardando expression.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RuntimeTempoRamp {
+    pub(crate) start_tick: u32,
+    pub(crate) end_tick: u32,
+    pub(crate) from_bpm: f32,
+    pub(crate) to_bpm: f32,
+}
+
+/// Immutable tempo curve used for runtime tick-to-seconds conversion.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PerformanceTempoCurve {
+    pub(crate) resolution: u32,
+    pub(crate) tempo_scale: f32,
+    pub(crate) changes: Vec<RuntimeTempoChange>,
+    pub(crate) ramps: Vec<RuntimeTempoRamp>,
+}
+
+impl PerformanceTempoCurve {
+    /// Constant default curve used only to validate navigation when tempo data itself is
+    /// malformed.
+    ///
+    /// AI_CODE
+    fn constant(resolution: u32, tempo_scale: f32) -> Self {
+        Self {
+            resolution: resolution.max(1),
+            tempo_scale,
+            changes: vec![RuntimeTempoChange {
+                start_tick: 0,
+                bpm: 120.0,
+            }],
+            ramps: Vec::new(),
+        }
+    }
+
+    /// Return the effective BPM at a score tick, including performance tempo scaling.
+    ///
+    /// AI_CODE
+    pub(crate) fn bpm_at_tick(&self, tick: u32) -> f32 {
+        if let Some(ramp) = self
+            .ramps
+            .iter()
+            .find(|ramp| tick >= ramp.start_tick && tick < ramp.end_tick)
+        {
+            let progress =
+                (tick - ramp.start_tick) as f32 / (ramp.end_tick - ramp.start_tick) as f32;
+            return (ramp.from_bpm + (ramp.to_bpm - ramp.from_bpm) * progress) * self.tempo_scale;
+        }
+        let bpm = self
+            .changes
+            .iter()
+            .take_while(|change| change.start_tick <= tick)
+            .last()
+            .map_or(120.0, |change| change.bpm);
+        bpm * self.tempo_scale
+    }
+
+    /// Convert a score tick to elapsed runtime seconds by integrating constant-tempo
+    /// segments and linear-BPM ramps.
+    ///
+    /// AI_CODE
+    pub(crate) fn seconds_at_tick(&self, tick: u32) -> f32 {
+        if tick == 0 {
+            return 0.0;
+        }
+        let mut boundaries = vec![0, tick];
+        boundaries.extend(
+            self.changes
+                .iter()
+                .map(|change| change.start_tick)
+                .filter(|change_tick| *change_tick > 0 && *change_tick < tick),
+        );
+        for ramp in &self.ramps {
+            if ramp.start_tick > 0 && ramp.start_tick < tick {
+                boundaries.push(ramp.start_tick);
+            }
+            if ramp.end_tick > 0 && ramp.end_tick < tick {
+                boundaries.push(ramp.end_tick);
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let mut seconds = 0.0f64;
+        for pair in boundaries.windows(2) {
+            let start = pair[0];
+            let end = pair[1];
+            if let Some(ramp) = self
+                .ramps
+                .iter()
+                .find(|ramp| start >= ramp.start_tick && end <= ramp.end_tick)
+            {
+                let ramp_duration = (ramp.end_tick - ramp.start_tick) as f64;
+                let start_progress = (start - ramp.start_tick) as f64 / ramp_duration;
+                let end_progress = (end - ramp.start_tick) as f64 / ramp_duration;
+                let start_bpm =
+                    ramp.from_bpm as f64 + (ramp.to_bpm - ramp.from_bpm) as f64 * start_progress;
+                let end_bpm =
+                    ramp.from_bpm as f64 + (ramp.to_bpm - ramp.from_bpm) as f64 * end_progress;
+                let bpm_delta = end_bpm - start_bpm;
+                let beat_seconds = 60.0 / self.resolution.max(1) as f64 / self.tempo_scale as f64;
+                seconds += if bpm_delta.abs() < f64::EPSILON {
+                    (end - start) as f64 * beat_seconds / start_bpm
+                } else {
+                    (end - start) as f64 * beat_seconds * (end_bpm / start_bpm).ln() / bpm_delta
+                };
+            } else {
+                let bpm = self.bpm_at_tick(start) as f64;
+                seconds += (end - start) as f64 * 60.0 / self.resolution.max(1) as f64 / bpm;
+            }
+        }
+        seconds as f32
+    }
+}
+
+/// Compile written tempo changes/text and accelerando/ritardando ranges into a
+/// piecewise-constant and linear-BPM runtime curve.
+///
+/// AI_CODE
+fn compile_tempo_curve(
+    chart: &Chart,
+    tempo_scale: f32,
+) -> Result<PerformanceTempoCurve, Vec<String>> {
+    let mut errors = Vec::new();
+    if !tempo_scale.is_finite() || tempo_scale <= 0.0 {
+        return Err(vec![
+            "performance tempo scale must be finite and greater than zero".into(),
+        ]);
+    }
+    let score_end = chart.total_ticks();
+    let mut changes = std::collections::BTreeMap::<u32, f32>::new();
+    let mut map_ticks = std::collections::HashSet::new();
+    for change in &chart.tempo_map {
+        if change.start > score_end {
+            errors.push(format!(
+                "tempo change at tick {} is beyond the end of the score",
+                change.start
+            ));
+        }
+        if !change.bpm.is_finite() || change.bpm <= 0.0 {
+            errors.push(format!(
+                "tempo change at tick {} has an invalid BPM",
+                change.start
+            ));
+            continue;
+        }
+        if !map_ticks.insert(change.start)
+            && changes
+                .get(&change.start)
+                .is_some_and(|existing| (*existing - change.bpm).abs() > f32::EPSILON)
+        {
+            errors.push(format!(
+                "tempo map has conflicting changes at tick {}",
+                change.start
+            ));
+        } else {
+            changes.insert(change.start, change.bpm);
+        }
+    }
+    changes.entry(0).or_insert(120.0);
+
+    let mut text_ticks = std::collections::HashSet::new();
+    for tempo in &chart.tempo_text {
+        if tempo.tick > score_end {
+            errors.push(format!(
+                "tempo text at tick {} is beyond the end of the score",
+                tempo.tick
+            ));
+        }
+        let Some(bpm) = tempo.bpm else {
+            continue;
+        };
+        if !bpm.is_finite() || bpm <= 0.0 {
+            errors.push(format!(
+                "tempo text at tick {} has an invalid BPM",
+                tempo.tick
+            ));
+            continue;
+        }
+        if map_ticks.contains(&tempo.tick)
+            && changes
+                .get(&tempo.tick)
+                .is_some_and(|existing| (*existing - bpm).abs() > 0.01)
+        {
+            errors.push(format!(
+                "tempo text conflicts with the tempo map at tick {}",
+                tempo.tick
+            ));
+        }
+        if !text_ticks.insert(tempo.tick)
+            && changes
+                .get(&tempo.tick)
+                .is_some_and(|existing| (*existing - bpm).abs() > f32::EPSILON)
+        {
+            errors.push(format!(
+                "tempo text has conflicting BPM values at tick {}",
+                tempo.tick
+            ));
+        }
+        changes.insert(tempo.tick, bpm);
+    }
+
+    let mut ramps = Vec::new();
+    for expression in &chart.expressions {
+        let ramp = match expression {
+            ScoreExpression::Accelerando {
+                start,
+                duration_ticks,
+                from_bpm,
+                to_bpm,
+            }
+            | ScoreExpression::Ritardando {
+                start,
+                duration_ticks,
+                from_bpm,
+                to_bpm,
+            } => RuntimeTempoRamp {
+                start_tick: *start,
+                end_tick: start.saturating_add(*duration_ticks),
+                from_bpm: *from_bpm,
+                to_bpm: *to_bpm,
+            },
+            ScoreExpression::Crescendo { .. } | ScoreExpression::Diminuendo { .. } => continue,
+        };
+        if ramp.end_tick <= ramp.start_tick || ramp.end_tick > score_end {
+            errors.push(format!(
+                "score expression at tick {} has an invalid range",
+                ramp.start_tick
+            ));
+            continue;
+        }
+        if !ramp.from_bpm.is_finite()
+            || !ramp.to_bpm.is_finite()
+            || ramp.from_bpm <= 0.0
+            || ramp.to_bpm <= 0.0
+        {
+            errors.push(format!(
+                "tempo expression at tick {} has an invalid BPM range",
+                ramp.start_tick
+            ));
+            continue;
+        }
+        if changes
+            .range((
+                std::ops::Bound::Excluded(ramp.start_tick),
+                std::ops::Bound::Excluded(ramp.end_tick),
+            ))
+            .next()
+            .is_some()
+        {
+            errors.push(format!(
+                "tempo expression at tick {} overlaps a tempo change",
+                ramp.start_tick
+            ));
+        }
+        for (tick, expected_bpm) in [
+            (ramp.start_tick, ramp.from_bpm),
+            (ramp.end_tick, ramp.to_bpm),
+        ] {
+            if changes
+                .get(&tick)
+                .is_some_and(|actual| (*actual - expected_bpm).abs() > 0.01)
+            {
+                errors.push(format!(
+                    "tempo expression at tick {} conflicts with the tempo marking at tick {tick}",
+                    ramp.start_tick
+                ));
+            }
+        }
+        ramps.push(ramp);
+    }
+    ramps.sort_by_key(|ramp| ramp.start_tick);
+    if ramps
+        .windows(2)
+        .any(|pair| pair[0].end_tick > pair[1].start_tick)
+    {
+        errors.push("accelerando and ritardando ranges overlap".into());
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    for ramp in &ramps {
+        changes.insert(ramp.start_tick, ramp.from_bpm);
+        changes.insert(ramp.end_tick, ramp.to_bpm);
+    }
+    Ok(PerformanceTempoCurve {
+        resolution: chart.resolution.max(1),
+        tempo_scale,
+        changes: changes
+            .into_iter()
+            .map(|(start_tick, bpm)| RuntimeTempoChange { start_tick, bpm })
+            .collect(),
+        ramps,
+    })
+}
+
+/// A dynamic expression range placed on the expanded runtime timeline.
+///
+/// AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RuntimeExpressionKind {
+    Crescendo,
+    Diminuendo,
+}
+
+/// Runtime timing and kind for a score crescendo or diminuendo.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RuntimeExpressionSpan {
+    pub(crate) start_seconds: f32,
+    pub(crate) duration_seconds: f32,
+    pub(crate) kind: RuntimeExpressionKind,
 }
 
 /// Rehearsal label at its performed position. A mark may appear more than once when
@@ -256,55 +614,63 @@ struct ExpandedTimeline {
     rehearsal_marks: Vec<RuntimeRehearsalMark>,
 }
 
-/// Compile a saved chart into the runtime performance model: one runtime track per
-/// score track, with absolute-time events, resolved targets, input rules, and source
-/// references. Problems that skip events are reported as warnings, never panics.
+/// Compile a chart using the default performance tempo scale and no transposition.
+///
+/// Invalid chart navigation or tempo data is returned as explicit performance warnings;
+/// the compiled tracks remain empty instead of implying playback can proceed.
 ///
 /// AI_CODE
 pub(crate) fn compile_performance(chart: &Chart) -> Performance {
-    let timeline = match expand_timeline(chart) {
-        Ok(timeline) => timeline,
-        Err(errors) => {
-            let warnings = errors
-                .into_iter()
-                .map(|message| PerformanceWarning {
-                    message,
-                    source: None,
-                })
-                .collect();
-            return Performance {
-                title: chart.title.clone(),
-                duration_seconds: 0.0,
-                tracks: chart
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .map(|(track_index, track)| RuntimeTrack {
-                        track_index,
-                        name: track.name.clone(),
-                        kind: track.kind,
-                        events: Vec::new(),
-                    })
-                    .collect(),
-                warnings,
-                rehearsal_marks: Vec::new(),
-                phrase_spans: Vec::new(),
-            };
-        }
-    };
+    let options = PerformanceOptions::default();
+    compile_performance_with_options(chart, options)
+        .unwrap_or_else(|errors| failed_performance(chart, options, errors))
+}
+
+/// Compile a chart with player-selected tempo scaling and key transposition.
+///
+/// Performance options affect only this runtime result; authored tempo markings,
+/// pitches, key signatures, and notation remain unchanged.
+///
+/// AI_CODE
+pub(crate) fn compile_performance_with_options(
+    chart: &Chart,
+    options: PerformanceOptions,
+) -> Result<Performance, Vec<String>> {
+    if !(-127..=127).contains(&options.transposition_semitones) {
+        return Err(vec![
+            "performance transposition must be between -127 and 127 semitones".into(),
+        ]);
+    }
+    let tempo_curve = compile_tempo_curve(chart, options.tempo_scale)?;
+    let timeline = expand_timeline(chart, &tempo_curve)?;
     let mut tracks = Vec::new();
     let mut warnings = Vec::new();
     for (track_index, track) in chart.tracks.iter().enumerate() {
         let score_events = match track.kind {
             InstrumentKind::Strings => {
-                compile_strings_track(chart, track, track_index, &mut warnings)
+                compile_strings_track(chart, track, track_index, &mut warnings, &tempo_curve)
             }
             InstrumentKind::Percussion => {
-                compile_percussion_track(chart, track, track_index, &mut warnings)
+                compile_percussion_track(chart, track, track_index, &mut warnings, &tempo_curve)
             }
-            InstrumentKind::Voice => compile_voice_track(chart, track, track_index, &mut warnings),
+            InstrumentKind::Voice => {
+                compile_voice_track(chart, track, track_index, &mut warnings, &tempo_curve)
+            }
         };
-        let mut events = expand_runtime_events(chart, track_index, score_events, &timeline.spans);
+        let events = expand_runtime_events(
+            chart,
+            track_index,
+            score_events,
+            &timeline.spans,
+            &tempo_curve,
+        );
+        let mut events = apply_transposition(
+            chart,
+            track_index,
+            events,
+            options.transposition_semitones,
+            &mut warnings,
+        );
         events.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
         tracks.push(RuntimeTrack {
             track_index,
@@ -313,13 +679,53 @@ pub(crate) fn compile_performance(chart: &Chart) -> Performance {
             events,
         });
     }
-    Performance {
+    Ok(Performance {
         title: chart.title.clone(),
         duration_seconds: timeline.duration_seconds,
         tracks,
         warnings,
         rehearsal_marks: timeline.rehearsal_marks,
-        phrase_spans: compile_phrase_spans(chart, &timeline.spans),
+        phrase_spans: compile_phrase_spans(chart, &timeline.spans, &tempo_curve),
+        expression_spans: compile_expression_spans(chart, &timeline.spans, &tempo_curve),
+        tempo_curve: Some(tempo_curve),
+        options,
+    })
+}
+
+/// Build an explicit failed result for the compatibility wrapper that exposes warnings.
+///
+/// AI_CODE
+fn failed_performance(
+    chart: &Chart,
+    options: PerformanceOptions,
+    errors: Vec<String>,
+) -> Performance {
+    Performance {
+        title: chart.title.clone(),
+        duration_seconds: 0.0,
+        tracks: chart
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(track_index, track)| RuntimeTrack {
+                track_index,
+                name: track.name.clone(),
+                kind: track.kind,
+                events: Vec::new(),
+            })
+            .collect(),
+        warnings: errors
+            .into_iter()
+            .map(|message| PerformanceWarning {
+                message,
+                source: None,
+            })
+            .collect(),
+        rehearsal_marks: Vec::new(),
+        phrase_spans: Vec::new(),
+        expression_spans: Vec::new(),
+        tempo_curve: None,
+        options,
     }
 }
 
@@ -327,7 +733,16 @@ pub(crate) fn compile_performance(chart: &Chart) -> Performance {
 ///
 /// AI_CODE
 pub(crate) fn navigation_validation_errors(chart: &Chart) -> Vec<String> {
-    expand_timeline(chart).err().unwrap_or_default()
+    let curve = compile_tempo_curve(chart, 1.0)
+        .unwrap_or_else(|_| PerformanceTempoCurve::constant(chart.resolution, 1.0));
+    expand_timeline(chart, &curve).err().unwrap_or_default()
+}
+
+/// Return tempo-curve errors for the chart editor's validation report.
+///
+/// AI_CODE
+pub(crate) fn tempo_curve_validation_errors(chart: &Chart) -> Vec<String> {
+    compile_tempo_curve(chart, 1.0).err().unwrap_or_default()
 }
 
 /// Expand score navigation markers into finite, ordered source-score spans.
@@ -338,7 +753,10 @@ pub(crate) fn navigation_validation_errors(chart: &Chart) -> Vec<String> {
 /// to it. Fine ends playback after the jump when no coda is present.
 ///
 /// AI_CODE
-fn expand_timeline(chart: &Chart) -> Result<ExpandedTimeline, Vec<String>> {
+fn expand_timeline(
+    chart: &Chart,
+    tempo_curve: &PerformanceTempoCurve,
+) -> Result<ExpandedTimeline, Vec<String>> {
     let score_end = chart.total_ticks();
     let (repeats, endings, segno_tick, coda_tick, jump_marker, fine_ticks, rehearsal) =
         navigation_structure(chart, score_end)?;
@@ -474,7 +892,8 @@ fn expand_timeline(chart: &Chart) -> Result<ExpandedTimeline, Vec<String>> {
             break;
         }
         let end = boundaries[boundary_index + 1];
-        let interval_seconds = chart.tick_to_seconds(end) - chart.tick_to_seconds(start);
+        let interval_seconds =
+            tempo_curve.seconds_at_tick(end) - tempo_curve.seconds_at_tick(start);
         if interval_seconds > 0.0 {
             spans.push(TimelineSpan {
                 source_start_tick: start,
@@ -742,6 +1161,7 @@ fn expand_runtime_events(
     track_index: usize,
     events: Vec<RuntimeEvent>,
     spans: &[TimelineSpan],
+    tempo_curve: &PerformanceTempoCurve,
 ) -> Vec<RuntimeEvent> {
     let Some(track) = chart.tracks.get(track_index) else {
         return Vec::new();
@@ -803,13 +1223,15 @@ fn expand_runtime_events(
             let end_tick = start_tick
                 .saturating_add(duration_ticks)
                 .min(span.source_end_tick);
-            let span_offset = chart.tick_to_seconds(span.source_start_tick);
-            let performed_start =
-                span.performed_start_seconds + chart.tick_to_seconds(start_tick) - span_offset;
+            let span_offset = tempo_curve.seconds_at_tick(span.source_start_tick);
+            let performed_start = span.performed_start_seconds
+                + tempo_curve.seconds_at_tick(start_tick)
+                - span_offset;
             let performed_end =
-                span.performed_start_seconds + chart.tick_to_seconds(end_tick) - span_offset;
+                span.performed_start_seconds + tempo_curve.seconds_at_tick(end_tick) - span_offset;
             runtime_event.start_seconds = performed_start;
             runtime_event.duration_seconds = (performed_end - performed_start).max(0.0);
+            runtime_event.expressive_level = expressive_level_at_tick(chart, start_tick);
             expanded.push(runtime_event.clone());
         }
     }
@@ -973,13 +1395,17 @@ fn track_events(track: &ChartTrack) -> Vec<&ChartEvent> {
 /// Compile score phrase, vocal-lyric, and star-power ranges into every performed span.
 ///
 /// AI_CODE
-fn compile_phrase_spans(chart: &Chart, spans: &[TimelineSpan]) -> Vec<RuntimePhraseSpan> {
+fn compile_phrase_spans(
+    chart: &Chart,
+    spans: &[TimelineSpan],
+    tempo_curve: &PerformanceTempoCurve,
+) -> Vec<RuntimePhraseSpan> {
     let mut runtime_phrases = Vec::new();
     for (track_index, track) in chart.tracks.iter().enumerate() {
         for phrase in &track.phrases {
             push_phrase_span(
-                chart,
                 spans,
+                tempo_curve,
                 track_index,
                 phrase.start,
                 phrase.duration_ticks,
@@ -991,8 +1417,8 @@ fn compile_phrase_spans(chart: &Chart, spans: &[TimelineSpan]) -> Vec<RuntimePhr
         }
         for phrase in &track.star_power_phrases {
             push_phrase_span(
-                chart,
                 spans,
+                tempo_curve,
                 track_index,
                 phrase.start,
                 phrase.duration_ticks,
@@ -1003,8 +1429,8 @@ fn compile_phrase_spans(chart: &Chart, spans: &[TimelineSpan]) -> Vec<RuntimePhr
         for verse in &track.lyric_verses {
             for phrase in &verse.phrases {
                 push_phrase_span(
-                    chart,
                     spans,
+                    tempo_curve,
                     track_index,
                     phrase.start,
                     phrase.duration_ticks,
@@ -1025,8 +1451,8 @@ fn compile_phrase_spans(chart: &Chart, spans: &[TimelineSpan]) -> Vec<RuntimePhr
 ///
 /// AI_CODE
 fn push_phrase_span(
-    chart: &Chart,
     spans: &[TimelineSpan],
+    tempo_curve: &PerformanceTempoCurve,
     track_index: usize,
     source_start: u32,
     duration_ticks: u32,
@@ -1040,10 +1466,11 @@ fn push_phrase_span(
         if start >= end {
             continue;
         }
-        let span_offset = chart.tick_to_seconds(span.source_start_tick);
+        let span_offset = tempo_curve.seconds_at_tick(span.source_start_tick);
         let performed_start =
-            span.performed_start_seconds + chart.tick_to_seconds(start) - span_offset;
-        let performed_end = span.performed_start_seconds + chart.tick_to_seconds(end) - span_offset;
+            span.performed_start_seconds + tempo_curve.seconds_at_tick(start) - span_offset;
+        let performed_end =
+            span.performed_start_seconds + tempo_curve.seconds_at_tick(end) - span_offset;
         output.push(RuntimePhraseSpan {
             track_index,
             start_seconds: performed_start,
@@ -1051,6 +1478,200 @@ fn push_phrase_span(
             kind: kind.clone(),
         });
     }
+}
+
+/// Compile dynamic expression ranges into every performed occurrence.
+///
+/// AI_CODE
+fn compile_expression_spans(
+    chart: &Chart,
+    spans: &[TimelineSpan],
+    tempo_curve: &PerformanceTempoCurve,
+) -> Vec<RuntimeExpressionSpan> {
+    let mut output = Vec::new();
+    for expression in &chart.expressions {
+        let (source_start, duration_ticks, kind) = match expression {
+            ScoreExpression::Crescendo {
+                start,
+                duration_ticks,
+            } => (*start, *duration_ticks, RuntimeExpressionKind::Crescendo),
+            ScoreExpression::Diminuendo {
+                start,
+                duration_ticks,
+            } => (*start, *duration_ticks, RuntimeExpressionKind::Diminuendo),
+            ScoreExpression::Accelerando { .. } | ScoreExpression::Ritardando { .. } => continue,
+        };
+        let source_end = source_start.saturating_add(duration_ticks);
+        for span in spans {
+            let start = source_start.max(span.source_start_tick);
+            let end = source_end.min(span.source_end_tick);
+            if start >= end {
+                continue;
+            }
+            let span_offset = tempo_curve.seconds_at_tick(span.source_start_tick);
+            let performed_start =
+                span.performed_start_seconds + tempo_curve.seconds_at_tick(start) - span_offset;
+            let performed_end =
+                span.performed_start_seconds + tempo_curve.seconds_at_tick(end) - span_offset;
+            output.push(RuntimeExpressionSpan {
+                start_seconds: performed_start,
+                duration_seconds: performed_end - performed_start,
+                kind,
+            });
+        }
+    }
+    output.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
+    output
+}
+
+/// Return the normalized crescendo/diminuendo level at a score tick, if any applies.
+///
+/// AI_CODE
+fn expressive_level_at_tick(chart: &Chart, tick: u32) -> Option<f32> {
+    chart
+        .expressions
+        .iter()
+        .filter_map(|expression| {
+            let (start, duration, is_crescendo) = match expression {
+                ScoreExpression::Crescendo {
+                    start,
+                    duration_ticks,
+                } => (*start, *duration_ticks, true),
+                ScoreExpression::Diminuendo {
+                    start,
+                    duration_ticks,
+                } => (*start, *duration_ticks, false),
+                ScoreExpression::Accelerando { .. } | ScoreExpression::Ritardando { .. } => {
+                    return None;
+                }
+            };
+            let end = start.saturating_add(duration);
+            if duration == 0 || tick < start || tick > end {
+                return None;
+            }
+            let progress = (tick - start) as f32 / duration as f32;
+            Some(if is_crescendo {
+                progress
+            } else {
+                1.0 - progress
+            })
+        })
+        .last()
+}
+
+/// Shift pitched runtime targets and rebuild string/fret positions without touching the
+/// authored chart. Percussion kit triggers are device mappings, not score pitches.
+///
+/// AI_CODE
+fn apply_transposition(
+    chart: &Chart,
+    track_index: usize,
+    events: Vec<RuntimeEvent>,
+    semitones: i16,
+    warnings: &mut Vec<PerformanceWarning>,
+) -> Vec<RuntimeEvent> {
+    if semitones == 0 {
+        return events;
+    }
+    let Some(track) = chart.tracks.get(track_index) else {
+        return Vec::new();
+    };
+    let mut transposed = Vec::with_capacity(events.len());
+    for mut event in events {
+        match &mut event.target {
+            RuntimeTarget::Percussion(_) => transposed.push(event),
+            RuntimeTarget::Voice(target) => {
+                let Some(midi) = shift_midi(target.midi, semitones) else {
+                    warnings.push(PerformanceWarning {
+                        message: format!(
+                            "transposition moves vocal target outside MIDI range: {} semitones",
+                            semitones
+                        ),
+                        source: Some(event.source),
+                    });
+                    continue;
+                };
+                target.midi = midi;
+                target.frequency_hz = midi_to_frequency(midi);
+                transposed.push(event);
+            }
+            RuntimeTarget::Strings(target) => {
+                let Some(midi) = shift_midi(target.midi, semitones) else {
+                    warnings.push(PerformanceWarning {
+                        message: format!(
+                            "transposition moves string target outside MIDI range: {} semitones",
+                            semitones
+                        ),
+                        source: Some(event.source),
+                    });
+                    continue;
+                };
+                let Some(tuning) = track.tuning.as_ref() else {
+                    warnings.push(PerformanceWarning {
+                        message: "cannot transpose string target without a track tuning".into(),
+                        source: Some(event.source),
+                    });
+                    continue;
+                };
+                let Ok(open_midi) = tuning.open_midi() else {
+                    warnings.push(PerformanceWarning {
+                        message: "cannot transpose string target with an invalid track tuning"
+                            .into(),
+                        source: Some(event.source),
+                    });
+                    continue;
+                };
+                let Some((string, fret)) = best_string_fret(
+                    midi,
+                    &open_midi,
+                    track.capo.unwrap_or(0),
+                    Some(target.string),
+                ) else {
+                    warnings.push(PerformanceWarning {
+                        message: format!(
+                            "transposed string target {} is unplayable with the track tuning",
+                            midi_note_name(midi)
+                        ),
+                        source: Some(event.source),
+                    });
+                    continue;
+                };
+                if let RuntimeInputRule::Strings {
+                    motion: Some(motion),
+                    ..
+                } = &mut event.rule
+                {
+                    let Some(motion_target) = shift_midi(motion.target, semitones) else {
+                        warnings.push(PerformanceWarning {
+                            message: "transposition moves pitch-motion target outside MIDI range"
+                                .into(),
+                            source: Some(event.source),
+                        });
+                        continue;
+                    };
+                    motion.target = motion_target;
+                }
+                target.midi = midi;
+                target.note_name = midi_note_name(midi);
+                target.frequency_hz = midi_to_frequency(midi);
+                target.string = string;
+                target.fret = fret;
+                transposed.push(event);
+            }
+        }
+    }
+    transposed
+}
+
+/// Apply a semitone shift only when the result remains in the MIDI note range.
+///
+/// AI_CODE
+fn shift_midi(midi: u8, semitones: i16) -> Option<u8> {
+    let shifted = i16::from(midi) + semitones;
+    if !(0..=127).contains(&shifted) {
+        return None;
+    }
+    u8::try_from(shifted).ok()
 }
 
 /// Build the source reference for one authored score event.
@@ -1072,10 +1693,15 @@ fn source_ref(track_index: usize, location: SourceLocation, event: &ChartEvent) 
 /// the tie chain forward and walking the tempo map for both endpoints.
 ///
 /// AI_CODE
-fn event_window(chart: &Chart, events: &[ChartEvent], index: usize) -> (f32, f32) {
+fn event_window(
+    chart: &Chart,
+    events: &[ChartEvent],
+    index: usize,
+    tempo_curve: &PerformanceTempoCurve,
+) -> (f32, f32) {
     let duration_ticks = resolved_duration_ticks(events, index, chart.resolution);
-    let start = chart.tick_to_seconds(events[index].start);
-    let end = chart.tick_to_seconds(events[index].start.saturating_add(duration_ticks));
+    let start = tempo_curve.seconds_at_tick(events[index].start);
+    let end = tempo_curve.seconds_at_tick(events[index].start.saturating_add(duration_ticks));
     (start, end - start)
 }
 
@@ -1087,6 +1713,7 @@ fn compile_strings_track(
     track: &ChartTrack,
     track_index: usize,
     warnings: &mut Vec<PerformanceWarning>,
+    tempo_curve: &PerformanceTempoCurve,
 ) -> Vec<RuntimeEvent> {
     let Some(tuning) = track.tuning.as_ref() else {
         warnings.push(PerformanceWarning {
@@ -1138,7 +1765,8 @@ fn compile_strings_track(
             });
             continue;
         };
-        let (start_seconds, duration_seconds) = event_window(chart, &track.notes, index);
+        let (start_seconds, duration_seconds) =
+            event_window(chart, &track.notes, index, tempo_curve);
         events.push(RuntimeEvent {
             start_seconds,
             duration_seconds,
@@ -1158,6 +1786,9 @@ fn compile_strings_track(
                 motion: hints.and_then(|hints| hints.motion.clone()),
             },
             grace: event.grace.as_ref().map(|grace| grace.kind),
+            dynamic: event.dynamic,
+            articulations: event.articulations.clone(),
+            expressive_level: None,
             chord: event.chord.clone(),
             source: source_ref(track_index, location, event),
         });
@@ -1173,6 +1804,7 @@ fn compile_percussion_track(
     track: &ChartTrack,
     track_index: usize,
     warnings: &mut Vec<PerformanceWarning>,
+    tempo_curve: &PerformanceTempoCurve,
 ) -> Vec<RuntimeEvent> {
     let Some(kit) = track.kit.as_ref() else {
         warnings.push(PerformanceWarning {
@@ -1222,7 +1854,8 @@ fn compile_percussion_track(
             });
             continue;
         }
-        let (start_seconds, duration_seconds) = event_window(chart, &track.notes, index);
+        let (start_seconds, duration_seconds) =
+            event_window(chart, &track.notes, index, tempo_curve);
         events.push(RuntimeEvent {
             start_seconds,
             duration_seconds,
@@ -1240,6 +1873,9 @@ fn compile_percussion_track(
                 droll: hints.and_then(|hints| hints.droll.clone()),
             },
             grace: event.grace.as_ref().map(|grace| grace.kind),
+            dynamic: event.dynamic,
+            articulations: event.articulations.clone(),
+            expressive_level: None,
             chord: event.chord.clone(),
             source: source_ref(track_index, location, event),
         });
@@ -1256,6 +1892,7 @@ fn compile_voice_track(
     track: &ChartTrack,
     track_index: usize,
     warnings: &mut Vec<PerformanceWarning>,
+    tempo_curve: &PerformanceTempoCurve,
 ) -> Vec<RuntimeEvent> {
     let mut events = Vec::new();
     for index in 0..track.notes.len() {
@@ -1268,6 +1905,7 @@ fn compile_voice_track(
             location,
             None,
             &track.name,
+            tempo_curve,
             &mut events,
             warnings,
         );
@@ -1286,6 +1924,7 @@ fn compile_voice_track(
                 location,
                 Some(phrase.text.as_str()),
                 &track.name,
+                tempo_curve,
                 &mut events,
                 warnings,
             );
@@ -1307,6 +1946,7 @@ fn compile_voice_track(
                     location,
                     Some(phrase.text.as_str()),
                     &track.name,
+                    tempo_curve,
                     &mut events,
                     warnings,
                 );
@@ -1329,6 +1969,7 @@ fn push_vocal_event(
     location: SourceLocation,
     lyric: Option<&str>,
     track_name: &str,
+    tempo_curve: &PerformanceTempoCurve,
     events: &mut Vec<RuntimeEvent>,
     warnings: &mut Vec<PerformanceWarning>,
 ) {
@@ -1344,7 +1985,7 @@ fn push_vocal_event(
         }
         return; // Rests stay as intentional gaps in the runtime timeline.
     };
-    let (start_seconds, duration_seconds) = event_window(chart, notes, index);
+    let (start_seconds, duration_seconds) = event_window(chart, notes, index, tempo_curve);
     events.push(RuntimeEvent {
         start_seconds,
         duration_seconds,
@@ -1355,6 +1996,9 @@ fn push_vocal_event(
         }),
         rule: RuntimeInputRule::Voice,
         grace: event.grace.as_ref().map(|grace| grace.kind),
+        dynamic: event.dynamic,
+        articulations: event.articulations.clone(),
+        expressive_level: None,
         chord: event.chord.clone(),
         source: source_ref(track_index, location, event),
     });
@@ -1918,5 +2562,273 @@ fn compiles_rhythm_relationships_grace_and_lyric_verse_spans() {
             .phrase_spans
             .iter()
             .any(|span| span.kind == RuntimePhraseKind::StarPower)
+    );
+}
+
+/// Tempo text participates in runtime timing, and a linear-BPM ramp integrates to
+/// logarithmic elapsed time.
+///
+/// AI_CODE
+#[test]
+fn compiles_tempo_text_and_tempo_ramps() {
+    let text_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Tempo text", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tempo_text": [{ "tick": 960, "text": "Largo", "bpm": 60.0 }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [
+                { "start": 0, "length": 4, "note": "E1" },
+                { "start": 960, "length": 4, "note": "A1" }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let text_performance = compile_performance(&text_chart);
+    assert!((text_performance.duration_seconds - 1.5).abs() < 1e-4);
+    assert!((text_performance.tracks[0].events[1].start_seconds - 0.5).abs() < 1e-4);
+
+    let ramp_chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Accelerando", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "expressions": [{
+            "type": "accelerando", "start": 0, "duration_ticks": 1920,
+            "from_bpm": 120.0, "to_bpm": 60.0
+        }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [
+                { "start": 0, "length": 4, "note": "E1" },
+                { "start": 1920, "length": 4, "note": "A1" }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let ramp_performance = compile_performance(&ramp_chart);
+    let ramp_seconds = 2.0 * 2.0_f32.ln();
+    assert!((ramp_performance.tracks[0].events[1].start_seconds - ramp_seconds).abs() < 1e-4);
+    assert!((ramp_performance.duration_seconds - (ramp_seconds + 1.0)).abs() < 1e-4);
+}
+
+/// Runtime tempo scaling and transposition leave the saved chart unchanged.
+///
+/// AI_CODE
+#[test]
+fn applies_performance_options_without_mutating_authored_chart() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Options", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [
+            {
+                "name": "Bass", "kind": "strings",
+                "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+                "notes": [{ "id": "bass", "start": 0, "length": 4, "note": "E1" }]
+            },
+            {
+                "name": "Voice", "kind": "voice",
+                "notes": [{ "id": "voice", "start": 0, "length": 4, "note": "G3" }]
+            },
+            {
+                "name": "Drums", "kind": "percussion",
+                "kit": { "lanes": 4, "pieces": [
+                    { "name": "snare", "trigger": "pad", "lane": 1 }
+                ] },
+                "notes": [{ "id": "drum", "start": 0, "length": 4, "piece": "snare" }]
+            }
+        ]
+    }"#,
+    )
+    .unwrap();
+    let original = serde_json::to_value(&chart).unwrap();
+    let performance = compile_performance_with_options(
+        &chart,
+        PerformanceOptions {
+            tempo_scale: 2.0,
+            transposition_semitones: 2,
+        },
+    )
+    .unwrap();
+    assert!((performance.duration_seconds - 0.25).abs() < 1e-4);
+    let RuntimeTarget::Strings(string_target) = &performance.tracks[0].events[0].target else {
+        panic!("expected transposed strings target");
+    };
+    assert_eq!(
+        (
+            string_target.midi,
+            string_target.note_name.as_str(),
+            string_target.string,
+            string_target.fret
+        ),
+        (30, "F#1", 0, 2)
+    );
+    let RuntimeTarget::Voice(vocal_target) = &performance.tracks[1].events[0].target else {
+        panic!("expected transposed vocal target");
+    };
+    assert_eq!(vocal_target.midi, 57);
+    let RuntimeTarget::Percussion(percussion_target) = &performance.tracks[2].events[0].target
+    else {
+        panic!("expected unchanged percussion target");
+    };
+    assert_eq!(percussion_target.piece, "snare");
+    assert_eq!(serde_json::to_value(&chart).unwrap(), original);
+}
+
+/// Transposition drops unplayable targets and reports MIDI-range failures with their source.
+///
+/// AI_CODE
+#[test]
+fn reports_unplayable_and_out_of_range_transposed_targets() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Transposition warnings", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tracks": [
+            {
+                "name": "Bass", "kind": "strings",
+                "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+                "notes": [{ "id": "bass", "start": 0, "length": 4, "note": "E1" }]
+            },
+            {
+                "name": "Voice", "kind": "voice",
+                "notes": [{ "id": "high", "start": 0, "length": 4, "note": "G9" }]
+            }
+        ]
+    }"#,
+    )
+    .unwrap();
+    let options = |semitones| PerformanceOptions {
+        tempo_scale: 1.0,
+        transposition_semitones: semitones,
+    };
+    let up = compile_performance_with_options(&chart, options(1)).unwrap();
+    let up_warning_details = up
+        .warnings
+        .iter()
+        .map(|warning| {
+            (
+                warning.message.clone(),
+                warning
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.event_id.clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        up.warnings.iter().any(|warning| {
+            warning.message.contains("outside MIDI range")
+                && warning
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.event_id.as_deref())
+                    == Some("high")
+        }),
+        "warnings={up_warning_details:?}, tracks={:?}",
+        up.tracks
+    );
+    let down = compile_performance_with_options(&chart, options(-1)).unwrap();
+    assert!(down.warnings.iter().any(|warning| {
+        warning.message.contains("unplayable with the track tuning")
+            && warning
+                .source
+                .as_ref()
+                .and_then(|source| source.event_id.as_deref())
+                == Some("bass")
+    }));
+    assert!(down.tracks[0].events.is_empty());
+}
+
+/// Authored dynamic/articulation hints and crescendo spans reach runtime events.
+///
+/// AI_CODE
+#[test]
+fn compiles_dynamics_articulations_and_expressive_levels() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Expression", "resolution": 960,
+        "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "expressions": [{ "type": "crescendo", "start": 0, "duration_ticks": 960 }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [
+                { "start": 0, "length": 4, "note": "E1", "dynamic": "f",
+                  "articulations": ["accent"] },
+                { "start": 480, "length": 4, "note": "A1" }
+            ]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let performance = compile_performance(&chart);
+    let first = &performance.tracks[0].events[0];
+    assert_eq!(first.dynamic, Some(DynamicLevel::F));
+    assert_eq!(first.articulations, vec![Articulation::Accent]);
+    let second = &performance.tracks[0].events[1];
+    assert!((second.expressive_level.unwrap() - 0.5).abs() < 1e-4);
+    assert_eq!(performance.expression_spans.len(), 1);
+    assert!((performance.expression_spans[0].duration_seconds - 0.5).abs() < 1e-4);
+}
+
+/// Curve conflicts are validated once, and invalid player scales are rejected.
+///
+/// AI_CODE
+#[test]
+fn validates_tempo_curve_conflicts_and_options() {
+    let chart: Chart = serde_json::from_str(
+        r#"{
+        "version": 1, "title": "Conflicting tempo", "resolution": 960,
+        "tempo_map": [
+            { "start": 0, "bpm": 120.0 },
+            { "start": 480, "bpm": 90.0 }
+        ],
+        "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+        "tempo_text": [{ "tick": 480, "text": "Andante", "bpm": 80.0 }],
+        "expressions": [{
+            "type": "accelerando", "start": 0, "duration_ticks": 960,
+            "from_bpm": 120.0, "to_bpm": 60.0
+        }],
+        "tracks": [{
+            "name": "Bass", "kind": "strings",
+            "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "notes": [{ "start": 0, "length": 4, "note": "E1" }]
+        }]
+    }"#,
+    )
+    .unwrap();
+    let warnings = chart.validate();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning.contains("overlaps a tempo change"))
+            .count(),
+        1
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("conflicts with the tempo map"))
+    );
+    assert!(
+        compile_performance_with_options(
+            &chart,
+            PerformanceOptions {
+                tempo_scale: 0.0,
+                transposition_semitones: 0,
+            }
+        )
+        .is_err()
     );
 }

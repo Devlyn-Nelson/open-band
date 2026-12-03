@@ -3,7 +3,7 @@
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 
-**Progress: Parts 1 and 2 complete.** The compiler lives in `src/performance/mod.rs`;
+**Progress: Parts 1, 2, and 3 complete.** The compiler lives in `src/performance/mod.rs`;
 the authored chart remains unchanged.
 
 ### 1. Runtime model — Complete
@@ -30,20 +30,26 @@ the authored chart remains unchanged.
 The current navigation model accepts one D.C. or D.S. instruction per chart; unsupported
 or ambiguous marker combinations are surfaced as validation warnings rather than guessed.
 
-### 3. Tempo and expression compilation
+### 3. Tempo and expression compilation — Complete
 
-- Convert tempo text, accelerando, and ritardando ranges into the runtime tempo curve.
-- Add an optional performance tempo scale without modifying the authored score. A player can
+- [x] Convert tempo text, accelerando, and ritardando ranges into the runtime tempo curve.
+- [x] Add an optional performance tempo scale without modifying the authored score. A player can
   slow down or speed up the compiled runtime while preserving the score's written tempo
   markings and beat/tick positions.
-- Add an optional performance key transposition in semitones. The score keeps its original
-  written key and spelling; the runtime compiler applies the selected interval to pitches,
-  vocal targets, string targets, and compatible percussion pitch mappings where applicable.
-- Keep score-level key signatures separate from runtime transposition so the editor displays
+- [x] Add an optional performance key transposition in semitones. The score keeps its original
+  written key and spelling; the runtime compiler applies the selected interval to string
+  and vocal pitches while preserving percussion kit mappings.
+- [x] Keep score-level key signatures separate from runtime transposition so the editor displays
   the original sheet music while gameplay can present a player-friendly key.
-- Carry dynamics, articulations, and expressive ranges into runtime input/scoring hints only
+- [x] Carry dynamics, articulations, and expressive ranges into runtime input/scoring hints only
   where gameplay needs them.
-- Keep the score's written tempo markings and dynamic markings available to the editor.
+- [x] Keep the score's written tempo markings and dynamic markings available to the editor.
+
+Runtime timing integrates constant-tempo steps and linear-BPM ramps; malformed or
+conflicting tempo data is surfaced by chart validation and prevents compilation. String and
+vocal pitches are transposed in the runtime model, with source-referenced warnings when a
+target becomes unplayable. Percussion kit triggers are left unchanged because they identify
+kit/device mappings rather than score pitches.
 
 ### 4. Instrument performance hints
 
@@ -123,9 +129,9 @@ or ambiguous marker combinations are surfaced as validation warnings rather than
 
 ### 6. Tests
 
-- Test repeat and ending expansion, navigation errors, tempo curves, tuplets, voices, rests,
+- [x] Test repeat and ending expansion, navigation errors, tempo curves, tuplets, voices, rests,
   chord timing, score-to-runtime source references, and hint fallback behavior.
-- Test key transposition and tempo scaling without mutating the authored score.
+- [x] Test key transposition and tempo scaling without mutating the authored score.
 - Test score-track/runtime-slot binding for compatible, ambiguous, missing, and incompatible
   instruments.
 - Test tuning conversion with A0-D1-G1-C2-F2 to B0-E1-A1-D2-G2, including exact playable
