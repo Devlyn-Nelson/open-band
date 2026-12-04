@@ -10,6 +10,9 @@ pub(crate) const CHART_NOTE_SPEED: f32 = 260.0;
 pub(crate) struct SongMenuSelection {
     pub(crate) selected: usize,
     pub(crate) charts: Vec<Chart>,
+    // \/ AI_CODE \/
+    pub(crate) notice: Option<String>,
+    // /\ AI_CODE /\
 }
 
 /// AI_CODE
@@ -17,7 +20,53 @@ pub(crate) struct SongMenuSelection {
 pub(crate) struct ChartSession {
     pub(crate) chart: Chart,
     pub(crate) started_at: f32,
+    // \/ AI_CODE \/
+    pub(crate) tuning_choice: TuningSetupChoice,
+    pub(crate) runtime_performance: Result<Performance, Vec<String>>,
+    // /\ AI_CODE /\
 }
+
+// \/ AI_CODE \/
+/// A player's pre-play choice; physical preset changes are only applied after confirmation.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TuningSetupChoice {
+    KeepCurrent,
+    ApplyGlobalTransposition(i16),
+    UseCompatiblePresets(Vec<TuningPresetSelection>),
+}
+
+/// One runtime slot to update after the player confirms manual physical retuning.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TuningPresetSelection {
+    pub(crate) slot_index: usize,
+    pub(crate) preset_name: String,
+    pub(crate) tuning: Tuning,
+}
+
+/// One pre-play action paired with its displayed menu label.
+///
+/// AI_CODE
+#[derive(Clone, Debug)]
+pub(crate) struct TuningSetupOption {
+    pub(crate) label: String,
+    pub(crate) choice: TuningSetupChoice,
+}
+
+/// Data retained while the optional pre-play tuning menu is open.
+///
+/// AI_CODE
+#[derive(Resource)]
+pub(crate) struct TuningSetupSession {
+    pub(crate) chart: Chart,
+    pub(crate) summary: String,
+    pub(crate) options: Vec<TuningSetupOption>,
+    pub(crate) selected: usize,
+}
+// /\ AI_CODE /\
 
 /// AI_CODE
 #[derive(Resource, Default)]
@@ -38,6 +87,12 @@ pub(crate) struct ChartFeedback {
 
 #[derive(Component)]
 pub(crate) struct SongMenuText;
+
+// \/ AI_CODE \/
+/// AI_CODE
+#[derive(Component)]
+pub(crate) struct ChartTuningSetupText;
+// /\ AI_CODE /\
 
 #[derive(Component)]
 pub(crate) struct ChartEntity;
@@ -127,25 +182,232 @@ pub(crate) fn setup_song_menu(mut commands: Commands) {
     commands.insert_resource(SongMenuSelection {
         selected: 0,
         charts,
+        // \/ AI_CODE \/
+        notice: None,
+        // /\ AI_CODE /\
     });
 }
 
-/// Start the countdown for the currently selected chart.
+// \/ AI_CODE \/
+/// Create a chart session and begin its countdown after the player's tuning choice.
 ///
 /// AI_CODE
-fn start_selected_chart(
-    menu: &SongMenuSelection,
+fn begin_chart_countdown(
+    chart: Chart,
+    tuning_choice: TuningSetupChoice,
+    slots: &[InstrumentSlot],
     commands: &mut Commands,
     next_state: &mut NextState<AppState>,
     time: &Time,
 ) {
-    if let Some(chart) = menu.charts.get(menu.selected).cloned() {
-        commands.insert_resource(ChartSession {
-            chart,
-            started_at: time.elapsed_secs() + 5.0,
-        });
-        next_state.set(AppState::ChartCountdown);
+    let runtime_performance = compile_chart_session_performance(&chart, slots, &tuning_choice);
+    commands.insert_resource(ChartSession {
+        chart,
+        started_at: time.elapsed_secs() + 5.0,
+        tuning_choice,
+        runtime_performance,
+    });
+    next_state.set(AppState::ChartCountdown);
+}
+
+/// Compile the selected conversion choice without modifying the authored chart.
+///
+/// AI_CODE
+fn compile_chart_session_performance(
+    chart: &Chart,
+    slots: &[InstrumentSlot],
+    tuning_choice: &TuningSetupChoice,
+) -> Result<Performance, Vec<String>> {
+    let conversion_options = match tuning_choice {
+        TuningSetupChoice::ApplyGlobalTransposition(shift) => TuningConversionOptions {
+            global_transposition_semitones: Some(*shift),
+            ..Default::default()
+        },
+        TuningSetupChoice::KeepCurrent | TuningSetupChoice::UseCompatiblePresets(_) => {
+            TuningConversionOptions::default()
+        }
+    };
+    compile_performance_with_tuning_conversion(
+        chart,
+        PerformanceOptions::default(),
+        slots,
+        &[],
+        conversion_options,
+    )
+}
+
+/// Assess runtime tuning compatibility and build the optional pre-play choices.
+///
+/// AI_CODE
+fn build_tuning_setup_session(
+    chart: &Chart,
+    slots: &[InstrumentSlot],
+    tuning_library: &[NamedTuning],
+) -> Result<Option<TuningSetupSession>, Vec<String>> {
+    let performance = compile_performance_with_tuning_conversion(
+        chart,
+        PerformanceOptions::default(),
+        slots,
+        &[],
+        TuningConversionOptions::default(),
+    )?;
+    let Some(binding_report) = performance.binding_report.as_ref() else {
+        return Ok(None);
+    };
+    let incompatible_reports = performance
+        .tuning_conversion_reports
+        .iter()
+        .filter(|report| {
+            report.outside_target_range_notes > 0 || report.notes_requiring_transposition > 0
+        })
+        .collect::<Vec<_>>();
+    if incompatible_reports.is_empty() {
+        return Ok(None);
     }
+
+    let mut summary_lines = Vec::new();
+    for report in &incompatible_reports {
+        let Some(binding) = binding_report
+            .bindings
+            .iter()
+            .find(|binding| binding.track_index == report.track_index)
+        else {
+            continue;
+        };
+        let score_tuning = binding
+            .score_tuning
+            .as_ref()
+            .map(|tuning| tuning.strings.join(" - "))
+            .unwrap_or_else(|| "unspecified".into());
+        let runtime_tuning = binding
+            .runtime_tuning
+            .as_ref()
+            .map(|tuning| tuning.strings.join(" - "))
+            .unwrap_or_else(|| "unspecified".into());
+        let track_name = chart
+            .tracks
+            .get(report.track_index)
+            .map(|track| track.name.as_str())
+            .unwrap_or("Track");
+        let recommended_shift = report
+            .recommended_global_transposition_semitones
+            .map(|shift| format!("{shift:+} semitones"))
+            .unwrap_or_else(|| "none".into());
+        summary_lines.push(format!(
+            "{track_name}: score [{score_tuning}], current runtime [{runtime_tuning}]\nExact pitch: {}/{}; best-effort converted: {}; outside range: {}; pitch-shifted: {}\nRecommended global shift: {recommended_shift} ({} playable)",
+            report.exact_pitch_playable_notes,
+            report.decisions.len(),
+            report.converted_notes,
+            report.outside_target_range_notes,
+            report.notes_requiring_transposition,
+            report.recommended_playable_notes,
+        ));
+    }
+
+    let mut options = vec![TuningSetupOption {
+        label: "Continue with current physical tuning (best-effort software conversion)".into(),
+        choice: TuningSetupChoice::KeepCurrent,
+    }];
+    let recommendations = incompatible_reports
+        .iter()
+        .filter_map(|report| report.recommended_global_transposition_semitones)
+        .collect::<std::collections::HashSet<_>>();
+    if recommendations.len() == 1
+        && let Some(shift) = recommendations.iter().next().copied()
+        && shift != 0
+    {
+        options.push(TuningSetupOption {
+            label: format!("Accept recommended software transposition ({shift:+} semitones)"),
+            choice: TuningSetupChoice::ApplyGlobalTransposition(shift),
+        });
+    }
+
+    let presets = incompatible_reports
+        .iter()
+        .map(|report| {
+            let binding = binding_report
+                .bindings
+                .iter()
+                .find(|binding| binding.track_index == report.track_index)?;
+            let slot = slots.get(binding.slot_index)?;
+            if slot.device.as_deref() == Some(DEBUG_KEYBOARD_DEVICE) {
+                return None;
+            }
+            let tuning = binding.score_tuning.as_ref()?;
+            let preset = tuning_library
+                .iter()
+                .find(|preset| preset.strings == tuning.strings)?;
+            Some(TuningPresetSelection {
+                slot_index: binding.slot_index,
+                preset_name: preset.name.clone(),
+                tuning: preset.tuning(),
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(presets) = presets {
+        let preset_names = presets
+            .iter()
+            .map(|preset| preset.preset_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        options.push(TuningSetupOption {
+            label: format!("I have physically retuned; use {}", preset_names),
+            choice: TuningSetupChoice::UseCompatiblePresets(presets),
+        });
+    }
+
+    Ok(Some(TuningSetupSession {
+        chart: chart.clone(),
+        summary: summary_lines.join("\n\n"),
+        options,
+        selected: 0,
+    }))
+}
+// /\ AI_CODE /\
+
+/// Start a chart or route it through the tuning menu when runtime conversion needs attention.
+///
+/// AI_CODE
+fn start_selected_chart(
+    menu: &mut SongMenuSelection,
+    selection: &DeviceSelection,
+    commands: &mut Commands,
+    next_state: &mut NextState<AppState>,
+    time: &Time,
+) {
+    // \/ AI_CODE \/
+    let Some(chart) = menu.charts.get(menu.selected).cloned() else {
+        return;
+    };
+    match build_tuning_setup_session(&chart, &selection.slots, &selection.tuning_library) {
+        Ok(Some(setup)) => {
+            commands.insert_resource(setup);
+            next_state.set(AppState::ChartTuningSetup);
+        }
+        Ok(None) => begin_chart_countdown(
+            chart,
+            TuningSetupChoice::KeepCurrent,
+            &selection.slots,
+            commands,
+            next_state,
+            time,
+        ),
+        Err(errors) => {
+            menu.notice = Some(format!(
+                "Could not assess runtime tuning; continuing with current setup: {}",
+                errors.join("; ")
+            ));
+            begin_chart_countdown(
+                chart,
+                TuningSetupChoice::KeepCurrent,
+                &selection.slots,
+                commands,
+                next_state,
+                time,
+            );
+        }
+    }
+    // /\ AI_CODE /\
 }
 
 /// AI_CODE
@@ -155,12 +417,17 @@ pub(crate) fn song_menu_input(
     mut commands: Commands,
     mut next_state: ResMut<NextState<AppState>>,
     time: Res<Time>,
+    // \/ AI_CODE \/
+    selection: Res<DeviceSelection>,
+    // /\ AI_CODE /\
     menu_mouse: Query<&MenuMouse, With<SongMenuText>>,
 ) {
     for event in nav_events.read() {
         match event.kind {
             NavigationMessage::Select => {
-                start_selected_chart(&menu, &mut commands, &mut next_state, &time);
+                // \/ AI_CODE \/
+                start_selected_chart(&mut menu, &selection, &mut commands, &mut next_state, &time);
+                // /\ AI_CODE /\
             }
             NavigationMessage::Back => {
                 next_state.set(AppState::Home);
@@ -186,7 +453,9 @@ pub(crate) fn song_menu_input(
         menu.selected = option;
     }
     if clicked.is_some_and(|option| option < menu.charts.len()) {
-        start_selected_chart(&menu, &mut commands, &mut next_state, &time);
+        // \/ AI_CODE \/
+        start_selected_chart(&mut menu, &selection, &mut commands, &mut next_state, &time);
+        // /\ AI_CODE /\
     }
 }
 
@@ -216,11 +485,256 @@ pub(crate) fn song_menu_display(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    // \/ AI_CODE \/
+    let notice = menu
+        .notice
+        .as_ref()
+        .map(|notice| format!("\n\n{notice}"))
+        .unwrap_or_default();
     *text = Text::new(format!(
-        "OPEN BAND  //  SONGS\n\n{entries}\n\nUp/Down: select     Enter: play     Esc: home\n\nNote display: {:?}",
-        CHART_NOTE_DISPLAY,
+        "OPEN BAND  //  SONGS\n\n{entries}\n\nUp/Down: select     Enter: play     Esc: home\n\nNote display: {:?}{notice}",
+        CHART_NOTE_DISPLAY
+    ));
+    // /\ AI_CODE /\
+}
+
+// \/ AI_CODE \/
+/// Spawn the optional tuning setup menu.
+///
+/// AI_CODE
+pub(crate) fn setup_chart_tuning_setup(mut commands: Commands) {
+    commands.spawn((
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(24.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.9, 0.95, 1.0)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(48.0),
+            left: Val::Px(72.0),
+            ..default()
+        },
+        ChartTuningSetupText,
     ));
 }
+
+/// Handle tuning choice navigation and confirmation.
+///
+/// AI_CODE
+pub(crate) fn chart_tuning_setup_input(
+    mut nav_events: MessageReader<InletEvent<NavigationMessage>>,
+    mut setup: ResMut<TuningSetupSession>,
+    mut selection: ResMut<DeviceSelection>,
+    mut settings: ResMut<PersistentSettings>,
+    mut stream: ResMut<InstrumentStream>,
+    mut commands: Commands,
+    mut next_state: ResMut<NextState<AppState>>,
+    time: Res<Time>,
+) {
+    for event in nav_events.read() {
+        match event.kind {
+            NavigationMessage::Back => next_state.set(AppState::Songs),
+            NavigationMessage::Up => {
+                setup.selected = setup
+                    .selected
+                    .checked_sub(1)
+                    .unwrap_or(setup.options.len().saturating_sub(1));
+            }
+            NavigationMessage::Down if !setup.options.is_empty() => {
+                setup.selected = (setup.selected + 1) % setup.options.len();
+            }
+            NavigationMessage::Select => {
+                let Some(option) = setup.options.get(setup.selected).cloned() else {
+                    continue;
+                };
+                if let TuningSetupChoice::UseCompatiblePresets(presets) = &option.choice {
+                    for preset in presets {
+                        if let Some(slot) = selection.slots.get_mut(preset.slot_index) {
+                            slot.tuning = Some(preset.tuning.clone());
+                        }
+                    }
+                    commit_device_selection(&selection, &mut stream, &mut settings);
+                }
+                begin_chart_countdown(
+                    setup.chart.clone(),
+                    option.choice,
+                    &selection.slots,
+                    &mut commands,
+                    &mut next_state,
+                    &time,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Display score/runtime tuning differences and the available pre-play choices.
+///
+/// AI_CODE
+pub(crate) fn chart_tuning_setup_display(
+    setup: Res<TuningSetupSession>,
+    mut text: Query<&mut Text, With<ChartTuningSetupText>>,
+) {
+    let Ok(mut text) = text.single_mut() else {
+        return;
+    };
+    let options = setup
+        .options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            format!(
+                "{} {}",
+                if index == setup.selected { ">" } else { " " },
+                option.label
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    *text = Text::new(format!(
+        "TUNING SETUP  //  {}\n\n{}\n\nPreset changes update Open Band's input tuning only after you manually retune the physical instrument. No instrument is retuned by this app.\n\n{}\n\nUp/Down: choose     Enter: continue     Esc: songs",
+        setup.chart.title, setup.summary, options
+    ));
+}
+
+/// Remove the pre-play tuning menu and its temporary decision state.
+///
+/// AI_CODE
+pub(crate) fn cleanup_chart_tuning_setup(
+    mut commands: Commands,
+    entities: Query<Entity, With<ChartTuningSetupText>>,
+) {
+    for entity in &entities {
+        commands.entity(entity).despawn();
+    }
+    commands.remove_resource::<TuningSetupSession>();
+}
+// /\ AI_CODE /\
+
+#[cfg(test)]
+// \/ AI_CODE \/
+mod tests {
+    use super::*;
+
+    fn tuning_test_chart() -> Chart {
+        serde_json::from_str(
+            r#"{
+                "version": 1,
+                "title": "Tuning test",
+                "resolution": 960,
+                "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+                "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+                "tracks": [{
+                    "name": "Bass",
+                    "kind": "strings",
+                    "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+                    "clef": "bass",
+                    "key_signature": { "fifths": 0, "mode": "major" },
+                    "notes": [{ "start": 0, "length": 4, "note": "E1" }]
+                }]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    fn string_slot(tuning: &[&str]) -> InstrumentSlot {
+        InstrumentSlot {
+            tuning: Some(Tuning {
+                strings: tuning.iter().map(|note| (*note).into()).collect(),
+            }),
+            ..InstrumentSlot::default_for(InstrumentKind::Strings)
+        }
+    }
+
+    /// Matching pitches do not interrupt song selection with the optional setup menu. AI_CODE
+    #[test]
+    fn compatible_runtime_tuning_skips_preplay_setup() {
+        let chart = tuning_test_chart();
+        let slot = string_slot(&["E1", "A1", "D2", "G2"]);
+        let setup = build_tuning_setup_session(&chart, &[slot], &[]).unwrap();
+        assert!(setup.is_none());
+    }
+
+    /// Incompatible pitches expose software conversion and a physically confirmed preset. AI_CODE
+    #[test]
+    fn incompatible_runtime_tuning_offers_conversion_and_matching_preset() {
+        let chart = tuning_test_chart();
+        let slot = string_slot(&["F1", "A1", "D2", "G2"]);
+        let presets = vec![NamedTuning {
+            name: "Score tuning".into(),
+            strings: vec!["E1".into(), "A1".into(), "D2".into(), "G2".into()],
+        }];
+        let setup = build_tuning_setup_session(&chart, std::slice::from_ref(&slot), &presets)
+            .unwrap()
+            .unwrap();
+
+        assert!(setup.summary.contains("score [E1 - A1 - D2 - G2]"));
+        assert!(setup.summary.contains("runtime [F1 - A1 - D2 - G2]"));
+        assert!(
+            setup
+                .options
+                .iter()
+                .any(|option| matches!(option.choice, TuningSetupChoice::KeepCurrent))
+        );
+        assert!(setup.options.iter().any(|option| matches!(
+            option.choice,
+            TuningSetupChoice::ApplyGlobalTransposition(_)
+        )));
+        assert!(
+            setup
+                .options
+                .iter()
+                .any(|option| matches!(option.choice, TuningSetupChoice::UseCompatiblePresets(_)))
+        );
+        let shift = setup
+            .options
+            .iter()
+            .find_map(|option| match &option.choice {
+                TuningSetupChoice::ApplyGlobalTransposition(shift) => Some(*shift),
+                _ => None,
+            })
+            .unwrap();
+        let compiled = compile_chart_session_performance(
+            &chart,
+            &[slot],
+            &TuningSetupChoice::ApplyGlobalTransposition(shift),
+        )
+        .unwrap();
+        assert_eq!(compiled.options.transposition_semitones, shift);
+        assert_eq!(
+            compiled.tuning_conversion_reports[0].selected_global_transposition_semitones,
+            shift
+        );
+    }
+
+    /// A software-only instrument cannot be offered as a manually retunable preset target. AI_CODE
+    #[test]
+    fn debug_keyboard_does_not_offer_physical_retuning_preset() {
+        let chart = tuning_test_chart();
+        let slot = InstrumentSlot {
+            device: Some(DEBUG_KEYBOARD_DEVICE.into()),
+            ..string_slot(&["F1", "A1", "D2", "G2"])
+        };
+        let presets = vec![NamedTuning {
+            name: "Score tuning".into(),
+            strings: vec!["E1".into(), "A1".into(), "D2".into(), "G2".into()],
+        }];
+        let setup = build_tuning_setup_session(&chart, &[slot], &presets)
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            !setup
+                .options
+                .iter()
+                .any(|option| matches!(option.choice, TuningSetupChoice::UseCompatiblePresets(_)))
+        );
+    }
+}
+// /\ AI_CODE /\
 
 /// AI_CODE
 pub(crate) fn cleanup_song_menu(
@@ -233,21 +747,11 @@ pub(crate) fn cleanup_song_menu(
 }
 
 /// AI_CODE
-pub(crate) fn setup_chart_countdown(
-    mut commands: Commands,
-    time: Res<Time>,
-    menu: Option<Res<SongMenuSelection>>,
-) {
-    let chart = menu
-        .and_then(|menu| menu.charts.get(menu.selected).cloned())
-        .expect("failed retrieving chart");
-    let notes = chart.string_notes();
+pub(crate) fn setup_chart_countdown(mut commands: Commands, session: Res<ChartSession>) {
+    // \/ AI_CODE \/
+    let notes = session.chart.string_notes();
     let total_notes = notes.len();
     let sustain_expected = notes.iter().filter(|note| note.duration > 0.0).count();
-    commands.insert_resource(ChartSession {
-        chart,
-        started_at: time.elapsed_secs() + 5.0,
-    });
     commands.insert_resource(ChartStats {
         total_notes,
         sustain_expected,
@@ -265,6 +769,7 @@ pub(crate) fn setup_chart_countdown(
         ChartCountdownText,
         ChartEntity,
     ));
+    // /\ AI_CODE /\
 }
 
 /// AI_CODE
@@ -674,14 +1179,46 @@ pub(crate) fn chart_review_display(
     } else {
         stats.sustain_successful as f32 / stats.sustain_expected as f32 * 100.0
     };
+    // \/ AI_CODE \/
+    let tuning_setup = match &session.tuning_choice {
+        TuningSetupChoice::KeepCurrent => "current physical tuning; best-effort conversion".into(),
+        TuningSetupChoice::ApplyGlobalTransposition(shift) => {
+            format!("software transposition choice {shift:+} semitones")
+        }
+        TuningSetupChoice::UseCompatiblePresets(presets) => format!(
+            "input presets after manual retuning: {}",
+            presets
+                .iter()
+                .map(|preset| preset.preset_name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let runtime_status = match &session.runtime_performance {
+        Ok(performance) => format!(
+            "COMPILED RUNTIME PLAN: {} targets; {} tuning decisions",
+            performance
+                .tracks
+                .iter()
+                .map(|track| track.events.len())
+                .sum::<usize>(),
+            performance
+                .tuning_conversion_reports
+                .iter()
+                .map(|report| report.decisions.len())
+                .sum::<usize>(),
+        ),
+        Err(errors) => format!("RUNTIME PLAN ERROR: {}", errors.join("; ")),
+    };
     *text = Text::new(format!(
-        "OPEN BAND  //  SONG REVIEW\n\n{}\n\nCORRECT HITS  {:>3} / {:<3}\nSUSTAIN SUCCESS {:>5.1}%\nAVG ATTACK OFFSET {:>+6.1} ms\n\nEnter: songs     Esc: home",
+        "OPEN BAND  //  SONG REVIEW\n\n{}\nTUNING SETUP: {tuning_setup}\n{runtime_status}\n\nCORRECT HITS  {:>3} / {:<3}\nSUSTAIN SUCCESS {:>5.1}%\nAVG ATTACK OFFSET {:>+6.1} ms\n\nEnter: songs     Esc: home",
         session.chart.title,
         stats.correct_hits,
         stats.total_notes.max(session.chart.string_notes().len()),
         sustain_percent,
         average_offset,
     ));
+    // /\ AI_CODE /\
 }
 
 /// AI_CODE

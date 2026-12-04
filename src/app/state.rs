@@ -15,6 +15,9 @@ pub(crate) enum AppState {
     Recorder,
     // /\ AI_CODE /\
     Songs,
+    // \/ AI_CODE \/
+    ChartTuningSetup,
+    // /\ AI_CODE /\
     ChartCountdown,
     ChartGameplay,
     ChartReview,

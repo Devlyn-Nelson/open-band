@@ -121,17 +121,33 @@ across the performed note sequence.
 
 ### 4.3. Optional tuning-change workflow
 
-- Add an optional pre-play tuning menu when the score tuning and selected runtime tuning are
+- [x] Add an optional pre-play tuning menu when the score tuning and selected runtime tuning are
   incompatible. Show the expected tuning, current runtime tuning, compatibility summary, and
   proposed transposition/conversion.
-- Let the player continue without changing physical tuning, accept the best-effort runtime
+- [x] Let the player continue without changing physical tuning, accept the best-effort runtime
   conversion, or choose a compatible tuning preset when the instrument supports it.
-- Do not require this menu for compatible tunings; it should be an opt-in setup step rather
+- [x] Do not require this menu for compatible tunings; it should be an opt-in setup step rather
   than an interruption for every song.
-- Distinguish a real physical retuning from a software conversion. Open Band can recommend or
+- [x] Distinguish a real physical retuning from a software conversion. Open Band can recommend or
   record a tuning choice, but it must not assume the application can retune a physical string.
-- Add a later hardware integration point for automatic tuners or MIDI-controlled instruments
+- [x] Add a later hardware integration point for automatic tuners or MIDI-controlled instruments
   without coupling the score format to a specific device.
+
+The pre-play screen appears only when a bound string track has pitches outside the selected
+runtime tuning's playable range or requires pitch changes. It summarizes score/runtime tuning,
+playable and converted notes, and any recommended global shift. Players can keep the current
+physical setup, accept a software transposition recommendation, or confirm that they manually
+retuned before applying a matching named preset to Open Band's input configuration. Applying a
+preset updates the software detector configuration; it does not control or retune an instrument.
+The selected action is used to compile and retain a runtime performance with the chosen
+conversion in the chart session; the authored chart remains unchanged.
+Compatible tunings skip the screen. The explicit manual-retune confirmation is the integration
+seam for future automatic tuners or MIDI-controlled instruments; device control remains outside
+the chart format.
+
+Focused tests cover compatible-tuning bypass, incompatible conversion/preset choices, applying a
+selected transposition to the runtime performance, and the absence of physical-retuning choices
+for the debug keyboard.
 
 ### 5. Gameplay feature integration
 

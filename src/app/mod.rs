@@ -167,6 +167,24 @@ pub(crate) fn run() {
         .add_systems(Update, song_menu_input.run_if(in_state(AppState::Songs)))
         .add_systems(Update, song_menu_display.run_if(in_state(AppState::Songs)))
         .add_systems(OnExit(AppState::Songs), cleanup_song_menu)
+        // \/ AI_CODE \/
+        .add_systems(
+            OnEnter(AppState::ChartTuningSetup),
+            setup_chart_tuning_setup,
+        )
+        .add_systems(
+            Update,
+            chart_tuning_setup_input.run_if(in_state(AppState::ChartTuningSetup)),
+        )
+        .add_systems(
+            Update,
+            chart_tuning_setup_display.run_if(in_state(AppState::ChartTuningSetup)),
+        )
+        .add_systems(
+            OnExit(AppState::ChartTuningSetup),
+            cleanup_chart_tuning_setup,
+        )
+        // /\ AI_CODE /\
         .add_systems(OnEnter(AppState::ChartCountdown), setup_chart_countdown)
         .add_systems(
             Update,
