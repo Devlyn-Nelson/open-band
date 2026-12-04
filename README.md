@@ -1021,6 +1021,10 @@ Audio callbacks stay real-time safe: they downmix samples and enqueue bounded au
 - Test multiple sample formats, sample rates, buffer sizes, and disconnected devices.
 - Test the Linux audio backend with the actual USB interface and microphone hardware.
 
+#### Wanted features
+
+- pitch shifting input. This would make a guitar tuned at a specific tuning be able to work as another, assuming all strings need the same shift.
+
 ## Development Checks
 
 ```bash
