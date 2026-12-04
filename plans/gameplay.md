@@ -149,25 +149,34 @@ Focused tests cover compatible-tuning bypass, incompatible conversion/preset cho
 selected transposition to the runtime performance, and the absence of physical-retuning choices
 for the debug keyboard.
 
-### 5. Gameplay feature integration
+### 5. Gameplay feature integration — Complete
 
-- Notes and rests: emit playable targets only for notes; preserve rests as intentional gaps
-  in the runtime timeline.
-- Tuplets and voices: compile exact event times per voice without flattening written rhythm
-  incorrectly.
-- Chords: emit grouped simultaneous runtime targets with one source group ID.
-- Ties and slurs: sustain or connect runtime targets according to score relationships;
+- [x] Notes and rests: emit playable targets only for notes; preserve rests as intentional
+  gaps in the runtime timeline.
+- [x] Tuplets and voices: compile exact event times per voice without flattening written
+  rhythm incorrectly.
+- [x] Chords: emit grouped simultaneous runtime targets with one source group ID.
+- [x] Ties and slurs: sustain or connect runtime targets according to score relationships;
   do not treat a slur as a gameplay attack by itself.
-- Dynamics and articulations: map only the markings that affect teaching or scoring, while
-  preserving all written markings for notation.
-- Strings: convert written pitches plus optional performance hints into string/fret targets,
-  then apply pluck, tap, hammer-on, pull-off, slide, bend, and trill rules.
-- Percussion: convert named kit pieces into lanes and apply `roll`, `droll`, grace-note,
+- [x] Dynamics and articulations: map only the markings that affect teaching or scoring,
+  while preserving all written markings for notation.
+- [x] Strings: convert written pitches plus optional performance hints into string/fret
+  targets, then apply pluck, tap, hammer-on, pull-off, slide, bend, and trill guidance.
+- [x] Percussion: convert named kit pieces into lanes and apply `roll`, `droll`, grace-note,
   sticking, and cymbal/hi-hat hints when those schema features are available.
-- Voice: convert lyric phrase notes, syllable boundaries, melismas, and vocal targets into
-  runtime singing prompts.
-- Score navigation: expand repeats and endings before hit windows are calculated so gameplay
-  timing follows the performed order rather than the unexpanded score order.
+- [x] Voice: convert lyric phrase notes, syllable boundaries, melismas, and vocal targets
+  into runtime singing prompts.
+- [x] Score navigation: expand repeats and endings before hit windows are calculated so
+  gameplay timing follows the performed order rather than the unexpanded score order.
+
+Chart gameplay now creates string, percussion, and vocal visuals from the compiled runtime
+performance, routes each target through its explicit runtime slot binding, and matches
+detected string/voice pitch or the configured percussion MIDI trigger within the gameplay
+timing window. Required targets contribute to scoring; optional targets remain playable
+without affecting required-hit totals. Rests remain gaps, ties remain sustained events, and
+slurred targets can be matched through a continuing pitch event rather than requiring a new
+attack. Runtime hints and lyric syllable/melisma/breath metadata are shown as player guidance.
+The existing fixed string/percussion layout remains; dynamic multi-part highways are Part 7.
 
 ### 6. Tests
 
@@ -182,8 +191,11 @@ for the debug keyboard.
   notes, octave fallback, pitch-deviation reporting, global transposition, and preservation
   of source-event references, deterministic fingering optimization, and explicit hint
   preservation.
-- Test tuning-menu decisions separately from conversion so choosing a runtime preset does not
+- [x] Test tuning-menu decisions separately from conversion so choosing a runtime preset does not
   alter the score's embedded tuning.
+- [x] Test runtime gameplay target counts and slot routing across strings, percussion, and
+  voice, including configured MIDI kit triggers; test slur continuation and vocal phrase
+  syllable metadata.
 
 ### 7. Dynamic instrument highway model
 

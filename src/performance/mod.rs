@@ -17,10 +17,12 @@
 #![allow(dead_code)]
 
 use crate::model::{
-    Articulation, BendSpec, Chart, ChartEvent, ChartTrack, DynamicLevel, GraceKind, InstrumentKind,
-    Kit, NoteAttack, NoteContent, NoteDynamics, NoteTransition, PerformanceDifficulty, PitchMotion,
-    ScoreExpression, ScoreMarker, Tuning, best_string_fret, midi_note_name, midi_to_frequency,
-    resolve_string_fret, resolved_duration_ticks, tie_content_matches,
+    Articulation, BendSpec, Chart, ChartEvent, ChartTrack, DynamicLevel, EventRelation, GraceKind,
+    HarmonicKind, HiHatState, InstrumentKind, Kit, NoteAttack, NoteContent, NoteDynamics,
+    NoteTransition, PercussionGrace, PercussionTechnique, PerformanceDifficulty, PitchMotion,
+    ScoreExpression, ScoreMarker, Sticking, SyllableKind, Tuning, VibratoKind, VocalPhrase,
+    best_string_fret, midi_note_name, midi_to_frequency, resolve_string_fret,
+    resolved_duration_ticks, tie_content_matches,
 };
 use crate::settings::InstrumentSlot;
 
@@ -91,6 +93,10 @@ pub(crate) struct VocalTarget {
     pub(crate) midi: u8,
     pub(crate) frequency_hz: f32,
     pub(crate) lyric: Option<String>,
+    pub(crate) syllable: Option<SyllableKind>,
+    pub(crate) melisma: bool,
+    pub(crate) hyphen_after: bool,
+    pub(crate) breath_after: bool,
 }
 
 /// What the player must produce for one runtime event.
@@ -115,6 +121,9 @@ pub(crate) enum RuntimeInputRule {
         transition: Option<NoteTransition>,
         bend: Option<BendSpec>,
         motion: Option<PitchMotion>,
+        harmonic: Option<HarmonicKind>,
+        palm_mute: bool,
+        vibrato: Option<VibratoKind>,
     },
     Percussion {
         dynamics: NoteDynamics,
@@ -122,6 +131,10 @@ pub(crate) enum RuntimeInputRule {
         roll: Option<String>,
         /// Kit piece name of a double-stroke roll target, when the event is a roll.
         droll: Option<String>,
+        grace: Option<PercussionGrace>,
+        technique: Option<PercussionTechnique>,
+        sticking: Option<Sticking>,
+        hi_hat: Option<HiHatState>,
     },
     /// Match the sung pitch against the vocal target for the event's duration.
     Voice,
@@ -152,6 +165,8 @@ pub(crate) struct RuntimeEvent {
     pub(crate) required: bool,
     /// Authored chord group ID shared by simultaneous targets compiled from one chord.
     pub(crate) chord: Option<String>,
+    /// True when this target continues a slur from an earlier runtime event.
+    pub(crate) slurred_from_previous: bool,
     pub(crate) source: SourceRef,
 }
 
@@ -816,6 +831,7 @@ pub(crate) fn compile_performance_with_options(
             &mut warnings,
         );
         events.sort_by(|left, right| left.start_seconds.total_cmp(&right.start_seconds));
+        mark_slurred_targets(&mut events, &track.slurs);
         tracks.push(RuntimeTrack {
             track_index,
             name: track.name.clone(),
@@ -823,6 +839,7 @@ pub(crate) fn compile_performance_with_options(
             events,
         });
     }
+
     Ok(Performance {
         title: chart.title.clone(),
         duration_seconds: timeline.duration_seconds,
@@ -838,6 +855,27 @@ pub(crate) fn compile_performance_with_options(
         tuning_conversion_reports: Vec::new(),
         // /\ AI_CODE /\
     })
+}
+
+/// Mark targets connected to an earlier note by a score slur, without adding attacks.
+///
+/// AI_CODE
+fn mark_slurred_targets(events: &mut [RuntimeEvent], slurs: &[EventRelation]) {
+    for index in 0..events.len() {
+        let Some(target_id) = events[index].source.event_id.as_deref() else {
+            continue;
+        };
+        let Some(relation) = slurs.iter().find(|relation| relation.to == target_id) else {
+            continue;
+        };
+        let start = events[index].start_seconds;
+        if events[..index].iter().rev().any(|previous| {
+            previous.source.event_id.as_deref() == Some(relation.from.as_str())
+                && previous.start_seconds < start
+        }) {
+            events[index].slurred_from_previous = true;
+        }
+    }
 }
 
 /// Compile gameplay data and bind every score track to a configured instrument slot.
@@ -3029,6 +3067,9 @@ fn compile_strings_track(
                 transition: hints.and_then(|hints| hints.transition),
                 bend: hints.and_then(|hints| hints.bend.clone()),
                 motion: hints.and_then(|hints| hints.motion.clone()),
+                harmonic: hints.and_then(|hints| hints.harmonic),
+                palm_mute: hints.is_some_and(|hints| hints.palm_mute),
+                vibrato: hints.and_then(|hints| hints.vibrato),
             },
             grace: event.grace.as_ref().map(|grace| grace.kind),
             dynamic: event.dynamic,
@@ -3037,6 +3078,7 @@ fn compile_strings_track(
             difficulty: hints.and_then(|hints| hints.difficulty),
             required: hints.and_then(|hints| hints.required).unwrap_or(true),
             chord: event.chord.clone(),
+            slurred_from_previous: false,
             source: source_ref(track_index, location, event),
         });
     }
@@ -3142,6 +3184,10 @@ fn compile_percussion_track(
                     .unwrap_or(NoteDynamics::Normal),
                 roll: hints.and_then(|hints| hints.roll.clone()),
                 droll: hints.and_then(|hints| hints.droll.clone()),
+                grace: hints.and_then(|hints| hints.percussion_grace),
+                technique: hints.and_then(|hints| hints.percussion_technique),
+                sticking: hints.and_then(|hints| hints.sticking),
+                hi_hat: hints.and_then(|hints| hints.hi_hat),
             },
             grace: event.grace.as_ref().map(|grace| grace.kind),
             dynamic: event.dynamic,
@@ -3150,6 +3196,7 @@ fn compile_percussion_track(
             difficulty: hints.and_then(|hints| hints.difficulty),
             required: hints.and_then(|hints| hints.required).unwrap_or(true),
             chord: event.chord.clone(),
+            slurred_from_previous: false,
             source: source_ref(track_index, location, event),
         });
     }
@@ -3195,7 +3242,7 @@ fn compile_voice_track(
                 note_index,
                 track_index,
                 location,
-                Some(phrase.text.as_str()),
+                Some(phrase),
                 &track.name,
                 tempo_curve,
                 &mut events,
@@ -3217,7 +3264,7 @@ fn compile_voice_track(
                     note_index,
                     track_index,
                     location,
-                    Some(phrase.text.as_str()),
+                    Some(phrase),
                     &track.name,
                     tempo_curve,
                     &mut events,
@@ -3240,7 +3287,7 @@ fn push_vocal_event(
     index: usize,
     track_index: usize,
     location: SourceLocation,
-    lyric: Option<&str>,
+    phrase: Option<&VocalPhrase>,
     track_name: &str,
     tempo_curve: &PerformanceTempoCurve,
     events: &mut Vec<RuntimeEvent>,
@@ -3265,7 +3312,11 @@ fn push_vocal_event(
         target: RuntimeTarget::Voice(VocalTarget {
             midi: *note,
             frequency_hz: midi_to_frequency(*note),
-            lyric: lyric.map(str::to_owned),
+            lyric: phrase.map(|phrase| phrase.text.clone()),
+            syllable: phrase.and_then(|phrase| phrase.syllable),
+            melisma: phrase.is_some_and(|phrase| phrase.melisma),
+            hyphen_after: phrase.is_some_and(|phrase| phrase.hyphen_after),
+            breath_after: phrase.is_some_and(|phrase| phrase.breath_after),
         }),
         rule: RuntimeInputRule::Voice,
         grace: event.grace.as_ref().map(|grace| grace.kind),
@@ -3282,6 +3333,7 @@ fn push_vocal_event(
             .and_then(|hints| hints.required)
             .unwrap_or(true),
         chord: event.chord.clone(),
+        slurred_from_previous: false,
         source: source_ref(track_index, location, event),
     });
 }
@@ -3304,7 +3356,10 @@ fn compiles_strings_track_into_timed_targets_with_source_refs() {
                 { "id": "n1", "start": 0, "length": 4, "note": "E1" },
                 { "start": 960, "length": 4, "rest": true },
                 { "id": "n2", "start": 1920, "length": 4, "note": "A1", "tied": true,
-                  "performance": { "preferred_string": 1, "attack": "tap" } },
+                  "performance": {
+                    "preferred_string": 1, "attack": "tap",
+                    "harmonic": "pinch", "palm_mute": true, "vibrato": "wide"
+                  } },
                 { "id": "n3", "start": 2880, "length": 4, "note": "A1" },
                 { "id": "n4", "start": 3840, "length": 4, "note": "C0" }
             ]
@@ -3348,13 +3403,21 @@ fn compiles_strings_track_into_timed_targets_with_source_refs() {
     assert_eq!((target.string, target.fret), (1, 0));
     assert_eq!(tied.source.event_id.as_deref(), Some("n2"));
     let RuntimeInputRule::Strings {
-        attack, transition, ..
+        attack,
+        transition,
+        harmonic,
+        palm_mute,
+        vibrato,
+        ..
     } = &tied.rule
     else {
         panic!("expected a strings input rule");
     };
     assert_eq!(*attack, NoteAttack::Tap);
     assert!(transition.is_none());
+    assert_eq!(*harmonic, Some(HarmonicKind::Pinch));
+    assert!(*palm_mute);
+    assert_eq!(*vibrato, Some(VibratoKind::Wide));
 
     assert_eq!(performance.warnings.len(), 1);
     let warning = &performance.warnings[0];
@@ -3382,6 +3445,7 @@ fn applies_string_preferences_and_required_difficulty_hints() {
         "tracks": [{
             "name": "Bass", "kind": "strings",
             "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+            "slurs": [{ "from": "paired", "to": "fret-only" }],
             "notes": [
                 { "id": "paired", "start": 0, "length": 4, "note": "E2",
                   "performance": {
@@ -3414,6 +3478,7 @@ fn applies_string_preferences_and_required_difficulty_hints() {
     assert!(!events[0].required);
     assert_eq!(events[1].difficulty, None);
     assert!(events[1].required);
+    assert!(events[1].slurred_from_previous);
     assert!(performance.warnings.iter().any(|warning| {
         warning
             .message
@@ -3445,7 +3510,11 @@ fn compiles_percussion_lanes_and_flags_unknown_pieces() {
             ] },
             "notes": [
                 { "id": "p1", "start": 0, "length": 4, "piece": "snare",
-                  "performance": { "roll": "snare", "percussion_dynamics": "accent" } },
+                  "performance": {
+                    "roll": "snare", "percussion_dynamics": "accent",
+                    "percussion_grace": "flam", "percussion_technique": "buzz",
+                    "sticking": "right", "hi_hat": "closed"
+                  } },
                 { "id": "p2", "start": 960, "length": 4, "piece": "kick" },
                 { "id": "p3", "start": 1920, "length": 4, "piece": "gong" }
             ]
@@ -3466,12 +3535,20 @@ fn compiles_percussion_lanes_and_flags_unknown_pieces() {
         dynamics,
         roll,
         droll,
+        grace,
+        technique,
+        sticking,
+        hi_hat,
     } = &snare.rule
     else {
         panic!("expected a percussion input rule");
     };
     assert_eq!(*dynamics, NoteDynamics::Accent);
     assert_eq!((roll.as_deref(), droll.as_deref()), (Some("snare"), None));
+    assert_eq!(*grace, Some(PercussionGrace::Flam));
+    assert_eq!(*technique, Some(PercussionTechnique::Buzz));
+    assert_eq!(*sticking, Some(Sticking::Right));
+    assert_eq!(*hi_hat, Some(HiHatState::Closed));
 
     let kick = &track.events[1];
     let RuntimeTarget::Percussion(target) = &kick.target else {
@@ -3563,6 +3640,8 @@ fn compiles_vocal_phrase_notes_into_lyric_targets() {
             "vocal_range": { "low": "C3", "high": "C5" },
             "phrases": [{
                 "start": 0, "duration_ticks": 1920, "text": "la",
+                "syllable": "begin", "melisma": true, "hyphen_after": true,
+                "breath_after": true,
                 "notes": [
                     { "id": "v1", "start": 0, "length": 4, "note": "C4" },
                     { "id": "v2", "start": 960, "length": 4, "note": "D4" }
@@ -3583,6 +3662,10 @@ fn compiles_vocal_phrase_notes_into_lyric_targets() {
         };
         assert_eq!(target.midi, expected_midi);
         assert_eq!(target.lyric.as_deref(), Some("la"));
+        assert_eq!(target.syllable, Some(SyllableKind::Begin));
+        assert!(target.melisma);
+        assert!(target.hyphen_after);
+        assert!(target.breath_after);
         assert!((target.frequency_hz - midi_to_frequency(expected_midi)).abs() < 1e-3);
         assert_eq!(event.rule, RuntimeInputRule::Voice);
         assert_eq!(

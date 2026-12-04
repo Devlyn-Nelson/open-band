@@ -103,25 +103,41 @@ pub(crate) struct ChartCountdownText;
 /// AI_CODE
 #[derive(Component)]
 pub(crate) struct ChartNoteVisual {
-    pub(crate) string: usize,
+    pub(crate) slot_index: usize,
     pub(crate) start: f32,
     pub(crate) duration: f32,
     pub(crate) pitch_hz: f32,
+    pub(crate) required: bool,
+    pub(crate) slurred_from_previous: bool,
     pub(crate) matched: bool,
     pub(crate) missed: bool,
     pub(crate) sustain_observed: f32,
 }
 
-/// A percussion note rendered in the chart gameplay highway; visual only for now — hit
-/// detection/scoring against live MIDI input is not yet wired up (see todo.md A8).
-///
-/// AI_CODEv
+/// AI_CODE
 #[derive(Component)]
 pub(crate) struct PercussionNoteVisual {
-    pub(crate) lane: Option<usize>,
-    pub(crate) spans_lanes: bool,
+    pub(crate) slot_index: usize,
+    pub(crate) trigger_note: Option<u8>,
     pub(crate) start: f32,
     pub(crate) duration: f32,
+    pub(crate) required: bool,
+    pub(crate) matched: bool,
+    pub(crate) missed: bool,
+}
+
+/// AI_CODE
+#[derive(Component)]
+pub(crate) struct VocalNoteVisual {
+    pub(crate) slot_index: usize,
+    pub(crate) start: f32,
+    pub(crate) duration: f32,
+    pub(crate) pitch_hz: f32,
+    pub(crate) required: bool,
+    pub(crate) slurred_from_previous: bool,
+    pub(crate) matched: bool,
+    pub(crate) missed: bool,
+    pub(crate) sustain_observed: f32,
 }
 
 #[derive(Component)]
@@ -129,6 +145,148 @@ pub(crate) struct ChartFeedbackText;
 
 #[derive(Component)]
 pub(crate) struct ChartReviewText;
+
+/// Return the slot selected by the compiled track binding, never by a display name.
+///
+/// AI_CODE
+fn runtime_slot_index(performance: &Performance, track_index: usize) -> Option<usize> {
+    performance
+        .binding_report
+        .as_ref()?
+        .bindings
+        .iter()
+        .find(|binding| binding.track_index == track_index)
+        .map(|binding| binding.slot_index)
+}
+
+/// Count required runtime targets and the targets whose duration is scored as sustain.
+///
+/// AI_CODE
+fn required_performance_counts(performance: &Performance) -> (usize, usize) {
+    let mut notes = 0;
+    let mut sustains = 0;
+    for event in performance
+        .tracks
+        .iter()
+        .flat_map(|track| track.events.iter())
+        .filter(|event| {
+            event.required && runtime_slot_index(performance, event.source.track_index).is_some()
+        })
+    {
+        notes += 1;
+        if event.duration_seconds > 0.0 && !matches!(event.target, RuntimeTarget::Percussion(_)) {
+            sustains += 1;
+        }
+    }
+    (notes, sustains)
+}
+
+/// Build concise, player-facing guidance from gameplay-relevant runtime markings.
+///
+/// AI_CODE
+fn runtime_guidance_label(event: &RuntimeEvent) -> String {
+    let mut labels = Vec::new();
+    if event.slurred_from_previous {
+        labels.push("slur".into());
+    }
+    if let Some(dynamic) = event.dynamic {
+        labels.push(format!("{dynamic:?}"));
+    }
+    if let Some(level) = event.expressive_level {
+        labels.push(format!("expression {:.0}%", level * 100.0));
+    }
+    if let Some(grace) = event.grace {
+        labels.push(format!("{grace:?}"));
+    }
+    labels.extend(
+        event
+            .articulations
+            .iter()
+            .map(|articulation| format!("{articulation:?}")),
+    );
+    if let Some(chord) = &event.chord {
+        labels.push(format!("chord {chord}"));
+    }
+    match &event.rule {
+        RuntimeInputRule::Strings {
+            attack,
+            transition,
+            bend,
+            motion,
+            harmonic,
+            palm_mute,
+            vibrato,
+        } => {
+            labels.push(format!("{attack:?}"));
+            if let Some(transition) = transition {
+                labels.push(format!("{transition:?}"));
+            }
+            if let Some(bend) = bend {
+                labels.push(format!("bend {bend:?}"));
+            }
+            if let Some(motion) = motion {
+                labels.push(format!(
+                    "{:?} to {}",
+                    motion.kind,
+                    crate::model::midi_note_name(motion.target)
+                ));
+            }
+            if let Some(harmonic) = harmonic {
+                labels.push(format!("{harmonic:?} harmonic"));
+            }
+            if *palm_mute {
+                labels.push("palm mute".into());
+            }
+            if let Some(vibrato) = vibrato {
+                labels.push(format!("{vibrato:?} vibrato"));
+            }
+        }
+        RuntimeInputRule::Percussion {
+            dynamics,
+            roll,
+            droll,
+            grace,
+            technique,
+            sticking,
+            hi_hat,
+        } => {
+            if *dynamics != NoteDynamics::Normal {
+                labels.push(format!("{dynamics:?}"));
+            }
+            if let Some(piece) = roll {
+                labels.push(format!("roll {piece}"));
+            }
+            if let Some(piece) = droll {
+                labels.push(format!("double roll {piece}"));
+            }
+            if let Some(grace) = grace {
+                labels.push(format!("{grace:?}"));
+            }
+            if let Some(technique) = technique {
+                labels.push(format!("{technique:?}"));
+            }
+            if let Some(sticking) = sticking {
+                labels.push(format!("{sticking:?}"));
+            }
+            if let Some(hi_hat) = hi_hat {
+                labels.push(format!("hi-hat {hi_hat:?}"));
+            }
+        }
+        RuntimeInputRule::Voice => {}
+    }
+    labels.join(" / ")
+}
+
+/// Resolve the MIDI note used by a bound runtime kit piece, when it has a MIDI trigger.
+///
+/// AI_CODE
+fn midi_trigger_note(kit: Option<&Kit>, piece_name: &str) -> Option<u8> {
+    kit?.piece(piece_name)?
+        .trigger
+        .strip_prefix("midi:")?
+        .parse()
+        .ok()
+}
 
 /// AI_CODE
 pub(crate) fn load_charts() -> Vec<Chart> {
@@ -649,6 +807,90 @@ mod tests {
         }
     }
 
+    /// Gameplay counts and routes only compiled targets with runtime slot bindings. AI_CODE
+    #[test]
+    fn runtime_gameplay_counts_bound_string_drum_and_voice_targets() {
+        let kit = Kit {
+            lanes: 1,
+            pieces: vec![crate::model::KitPiece {
+                name: "snare".into(),
+                trigger: "midi:38".into(),
+                lane: Some(0),
+                lane_span: None,
+                symbol: Some("snare".into()),
+            }],
+        };
+        let chart: Chart = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "title": "Mixed runtime targets",
+                "resolution": 960,
+                "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+                "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+                "tracks": [
+                    {
+                        "name": "Bass", "kind": "strings",
+                        "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+                        "notes": [{ "start": 0, "length": 4, "note": "E1" }]
+                    },
+                    {
+                        "name": "Drums", "kind": "percussion",
+                        "kit": { "lanes": 1, "pieces": [
+                            { "name": "snare", "trigger": "midi:38", "lane": 0, "symbol": "snare" }
+                        ] },
+                        "notes": [{ "start": 0, "length": 4, "piece": "snare" }]
+                    },
+                    {
+                        "name": "Voice", "kind": "voice",
+                        "phrases": [{
+                            "start": 0, "duration_ticks": 4, "text": "la",
+                            "notes": [{ "start": 0, "length": 4, "note": "C4" }]
+                        }]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let slots = vec![
+            string_slot(&["E1", "A1", "D2", "G2"]),
+            InstrumentSlot {
+                kit: Some(kit.clone()),
+                ..InstrumentSlot::default_for(InstrumentKind::Percussion)
+            },
+            InstrumentSlot::default_for(InstrumentKind::Voice),
+        ];
+        let performance =
+            compile_performance_with_bindings(&chart, PerformanceOptions::default(), &slots, &[])
+                .unwrap();
+
+        assert_eq!(required_performance_counts(&performance), (3, 2));
+        assert_eq!(runtime_slot_index(&performance, 0), Some(0));
+        assert_eq!(runtime_slot_index(&performance, 1), Some(1));
+        assert_eq!(runtime_slot_index(&performance, 2), Some(2));
+        assert_eq!(midi_trigger_note(Some(&kit), "snare"), Some(38));
+        assert_eq!(midi_trigger_note(Some(&kit), "kick"), None);
+    }
+
+    /// String and percussion note visuals have disjoint mutable sprite queries. AI_CODE
+    #[test]
+    fn chart_gameplay_system_initializes_with_both_visual_queries() {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(ChartSession {
+            chart: tuning_test_chart(),
+            started_at: 0.0,
+            tuning_choice: TuningSetupChoice::KeepCurrent,
+            runtime_performance: Err(vec!["test setup".into()]),
+        });
+        app.insert_resource(InstrumentStream::test_stub());
+        app.insert_resource(ChartStats::default());
+        app.insert_resource(ChartFeedback::default());
+        app.insert_resource(NextState::<AppState>::default());
+        app.add_systems(Update, chart_gameplay_system);
+
+        app.update();
+    }
+
     /// Matching pitches do not interrupt song selection with the optional setup menu. AI_CODE
     #[test]
     fn compatible_runtime_tuning_skips_preplay_setup() {
@@ -749,9 +991,11 @@ pub(crate) fn cleanup_song_menu(
 /// AI_CODE
 pub(crate) fn setup_chart_countdown(mut commands: Commands, session: Res<ChartSession>) {
     // \/ AI_CODE \/
-    let notes = session.chart.string_notes();
-    let total_notes = notes.len();
-    let sustain_expected = notes.iter().filter(|note| note.duration > 0.0).count();
+    let (total_notes, sustain_expected) = session
+        .runtime_performance
+        .as_ref()
+        .map(required_performance_counts)
+        .unwrap_or_default();
     commands.insert_resource(ChartStats {
         total_notes,
         sustain_expected,
@@ -779,6 +1023,10 @@ pub(crate) fn chart_countdown_system(
     mut text: Query<&mut Text2d, With<ChartCountdownText>>,
     mut next_state: ResMut<NextState<AppState>>,
 ) {
+    if session.runtime_performance.is_err() {
+        next_state.set(AppState::ChartReview);
+        return;
+    }
     let remaining = session.started_at - time.elapsed_secs();
     if remaining <= 0.0 {
         next_state.set(AppState::ChartGameplay);
@@ -791,7 +1039,6 @@ pub(crate) fn chart_countdown_system(
 
 /// AI_CODE
 pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSession>) {
-    let notes = session.chart.string_notes();
     commands.spawn((
         Text2d::new(""),
         TextFont {
@@ -850,104 +1097,245 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
         Transform::from_xyz(0.0, CHART_HIT_LINE_Y, 1.0),
         ChartEntity,
     ));
-    for note in &notes {
-        let x = -360.0 + note.string.min(4) as f32 * 180.0;
-        let label = match CHART_NOTE_DISPLAY {
-            NoteDisplayMode::Fret => format!("{}", note.fret),
-            NoteDisplayMode::Note => note.note.clone(),
-            NoteDisplayMode::Both => format!("{}\n{}", note.fret, note.note),
-        };
-        commands
-            .spawn((
-                Sprite {
-                    color: lane_color(note.string).with_alpha(0.95),
-                    custom_size: Some(Vec2::new(108.0, 8.0)),
+
+    let performance = match &session.runtime_performance {
+        Ok(performance) => performance,
+        Err(errors) => {
+            commands.spawn((
+                Text2d::new(format!("RUNTIME PLAN ERROR: {}", errors.join("; "))),
+                TextFont {
+                    font_size: FontSize::Px(18.0),
                     ..default()
                 },
-                Transform::from_xyz(x, 300.0, 3.0),
-                ChartNoteVisual {
-                    string: note.string,
-                    start: note.start,
-                    duration: note.duration,
-                    pitch_hz: note.pitch_hz,
-                    matched: false,
-                    missed: false,
-                    sustain_observed: 0.0,
-                },
+                TextColor(Color::srgb(1.0, 0.3, 0.3)),
+                Transform::from_xyz(0.0, 200.0, 6.0),
                 ChartEntity,
-            ))
-            .with_children(|parent| {
-                parent.spawn((
-                    Text2d::new(label),
-                    TextFont {
-                        font_size: FontSize::Px(18.0),
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                    Transform::from_xyz(0.0, 12.0, 1.0),
-                ));
-            });
-    }
-    spawn_percussion_visuals(&mut commands, &session.chart);
-}
+            ));
+            return;
+        }
+    };
 
-/// Percussion tracks render as their own lane strip beside the string highway: a fixed
-/// lane count, shared-lane pieces tinted by `symbol`, and `lane_span` pieces (e.g. kick)
-/// as a full-width bar. Visual only for now — not yet wired to live hit detection/scoring.
-///
-/// AI_CODE
-fn spawn_percussion_visuals(commands: &mut Commands, chart: &Chart) {
-    let percussion_notes = chart.percussion_notes();
-    if percussion_notes.is_empty() {
-        return;
-    }
-    let lanes = chart
-        .tracks
+    let mut diagnostics = performance
+        .warnings
         .iter()
-        .find(|track| track.kind == InstrumentKind::Percussion)
-        .and_then(|track| track.kit.as_ref())
-        .map_or(4, |kit| kit.lanes.max(1));
-    let lane_x = |lane: usize| 460.0 + lane.min(lanes.saturating_sub(1)) as f32 * 70.0;
-    let left_edge = lane_x(0) - 30.0;
-    let right_edge = lane_x(lanes.saturating_sub(1)) + 30.0;
-
-    for lane in 0..lanes {
-        commands.spawn((
-            Sprite {
-                color: Color::srgba(0.25, 0.3, 0.4, 0.5),
-                custom_size: Some(Vec2::new(3.0, 570.0)),
-                ..default()
-            },
-            Transform::from_xyz(lane_x(lane), 0.0, 0.0),
-            ChartEntity,
-        ));
+        .map(|warning| warning.message.clone())
+        .collect::<Vec<_>>();
+    if let Some(report) = &performance.binding_report {
+        diagnostics.extend(report.issues.iter().map(|issue| issue.message.clone()));
     }
-
-    for note in &percussion_notes {
-        let spans_lanes = note.lane_span_color.is_some();
-        let (x, width) = if spans_lanes {
-            ((left_edge + right_edge) / 2.0, right_edge - left_edge)
-        } else {
-            (lane_x(note.lane.unwrap_or(0)), 60.0)
+    let percussion_lanes = performance
+        .binding_report
+        .as_ref()
+        .into_iter()
+        .flat_map(|report| report.bindings.iter())
+        .filter_map(|binding| binding.runtime_kit.as_ref().map(|kit| kit.lanes))
+        .max()
+        .unwrap_or(4)
+        .max(1);
+    let mut has_percussion = false;
+    for track in &performance.tracks {
+        let Some(slot_index) = runtime_slot_index(performance, track.track_index) else {
+            diagnostics.push(format!(
+                "Track \"{}\" has no runtime input binding",
+                track.name
+            ));
+            continue;
         };
-        let color = note
-            .lane_span_color
-            .as_deref()
-            .map(lane_span_color)
-            .unwrap_or_else(|| percussion_symbol_color(note.symbol.as_deref()));
+        let runtime_kit = performance
+            .binding_report
+            .as_ref()
+            .and_then(|report| {
+                report
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.track_index == track.track_index)
+            })
+            .and_then(|binding| binding.runtime_kit.as_ref());
+
+        for event in &track.events {
+            let guidance = runtime_guidance_label(event);
+            match &event.target {
+                RuntimeTarget::Strings(target) => {
+                    let x = -360.0 + target.string.min(4) as f32 * 180.0;
+                    let mut label = match CHART_NOTE_DISPLAY {
+                        NoteDisplayMode::Fret => format!("{}", target.fret),
+                        NoteDisplayMode::Note => target.note_name.clone(),
+                        NoteDisplayMode::Both => {
+                            format!("{}\n{}", target.fret, target.note_name)
+                        }
+                    };
+                    if !guidance.is_empty() {
+                        label.push_str(&format!("\n{guidance}"));
+                    }
+                    commands
+                        .spawn((
+                            Sprite {
+                                color: lane_color(target.string).with_alpha(if event.required {
+                                    0.95
+                                } else {
+                                    0.45
+                                }),
+                                custom_size: Some(Vec2::new(108.0, 8.0)),
+                                ..default()
+                            },
+                            Transform::from_xyz(x, 300.0, 3.0),
+                            ChartNoteVisual {
+                                slot_index,
+                                start: event.start_seconds,
+                                duration: event.duration_seconds,
+                                pitch_hz: target.frequency_hz,
+                                required: event.required,
+                                slurred_from_previous: event.slurred_from_previous,
+                                matched: false,
+                                missed: false,
+                                sustain_observed: 0.0,
+                            },
+                            ChartEntity,
+                        ))
+                        .with_children(|parent| {
+                            parent.spawn((
+                                Text2d::new(label),
+                                TextFont {
+                                    font_size: FontSize::Px(14.0),
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                                Transform::from_xyz(0.0, 12.0, 1.0),
+                            ));
+                        });
+                }
+                RuntimeTarget::Percussion(target) => {
+                    has_percussion = true;
+                    let trigger_note = midi_trigger_note(runtime_kit, &target.piece);
+                    if trigger_note.is_none() {
+                        diagnostics.push(format!(
+                            "Percussion piece \"{}\" has no MIDI trigger in its bound kit",
+                            target.piece
+                        ));
+                    }
+                    let spans_lanes = target.lane_span.is_some();
+                    let lane_x = |lane: usize| {
+                        460.0 + lane.min(percussion_lanes.saturating_sub(1)) as f32 * 70.0
+                    };
+                    let left_edge = lane_x(0) - 30.0;
+                    let right_edge = lane_x(percussion_lanes.saturating_sub(1)) + 30.0;
+                    let (x, width) = if spans_lanes {
+                        ((left_edge + right_edge) / 2.0, right_edge - left_edge)
+                    } else {
+                        (lane_x(target.lane.unwrap_or(0)), 60.0)
+                    };
+                    let color = target
+                        .lane_span
+                        .as_deref()
+                        .map(lane_span_color)
+                        .unwrap_or_else(|| percussion_symbol_color(target.symbol.as_deref()));
+                    let label = if guidance.is_empty() {
+                        target.piece.clone()
+                    } else {
+                        format!("{}\n{guidance}", target.piece)
+                    };
+                    commands
+                        .spawn((
+                            Sprite {
+                                color: color.with_alpha(if event.required { 0.95 } else { 0.45 }),
+                                custom_size: Some(Vec2::new(width, 8.0)),
+                                ..default()
+                            },
+                            Transform::from_xyz(x, 300.0, 3.0),
+                            PercussionNoteVisual {
+                                slot_index,
+                                trigger_note,
+                                start: event.start_seconds,
+                                duration: event.duration_seconds,
+                                required: event.required,
+                                matched: false,
+                                missed: false,
+                            },
+                            ChartEntity,
+                        ))
+                        .with_children(|parent| {
+                            parent.spawn((
+                                Text2d::new(label),
+                                TextFont {
+                                    font_size: FontSize::Px(14.0),
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                                Transform::from_xyz(0.0, 12.0, 1.0),
+                            ));
+                        });
+                }
+                RuntimeTarget::Voice(target) => {
+                    let syllable = target
+                        .syllable
+                        .map(|kind| format!("{kind:?}: "))
+                        .unwrap_or_default();
+                    let lyric = target.lyric.as_deref().unwrap_or("♪");
+                    let mut label = format!("{syllable}{} {lyric}", target.midi);
+                    if target.hyphen_after {
+                        label.push('-');
+                    }
+                    if target.melisma {
+                        label.push_str(" (melisma)");
+                    }
+                    if target.breath_after {
+                        label.push_str(" (breath)");
+                    }
+                    if !guidance.is_empty() {
+                        label.push_str(&format!("\n{guidance}"));
+                    }
+                    commands.spawn((
+                        Text2d::new(label),
+                        TextFont {
+                            font_size: FontSize::Px(18.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.75, 0.8, 1.0)),
+                        Transform::from_xyz(
+                            -300.0 + (track.track_index % 7) as f32 * 100.0,
+                            300.0,
+                            3.0,
+                        ),
+                        VocalNoteVisual {
+                            slot_index,
+                            start: event.start_seconds,
+                            duration: event.duration_seconds,
+                            pitch_hz: target.frequency_hz,
+                            required: event.required,
+                            slurred_from_previous: event.slurred_from_previous,
+                            matched: false,
+                            missed: false,
+                            sustain_observed: 0.0,
+                        },
+                        ChartEntity,
+                    ));
+                }
+            }
+        }
+    }
+    if has_percussion {
+        for lane in 0..percussion_lanes {
+            let x = 460.0 + lane as f32 * 70.0;
+            commands.spawn((
+                Sprite {
+                    color: Color::srgba(0.25, 0.3, 0.4, 0.5),
+                    custom_size: Some(Vec2::new(3.0, 570.0)),
+                    ..default()
+                },
+                Transform::from_xyz(x, 0.0, 0.0),
+                ChartEntity,
+            ));
+        }
+    }
+    if !diagnostics.is_empty() {
         commands.spawn((
-            Sprite {
-                color: color.with_alpha(0.95),
-                custom_size: Some(Vec2::new(width, 8.0)),
+            Text2d::new(format!("RUNTIME GUIDANCE: {}", diagnostics.join(" | "))),
+            TextFont {
+                font_size: FontSize::Px(14.0),
                 ..default()
             },
-            Transform::from_xyz(x, 300.0, 3.0),
-            PercussionNoteVisual {
-                lane: note.lane,
-                spans_lanes,
-                start: note.start,
-                duration: note.duration,
-            },
+            TextColor(Color::srgb(1.0, 0.65, 0.2)),
+            Transform::from_xyz(0.0, 200.0, 6.0),
             ChartEntity,
         ));
     }
@@ -1012,93 +1400,291 @@ pub(crate) fn chart_gameplay_system(
     mut feedback: ResMut<ChartFeedback>,
     mut next_state: ResMut<NextState<AppState>>,
     mut feedback_text: Query<&mut Text2d, With<ChartFeedbackText>>,
-    mut notes: Query<(Entity, &mut ChartNoteVisual, &mut Transform, &mut Sprite)>,
+    mut notes: Query<
+        (Entity, &mut ChartNoteVisual, &mut Transform, &mut Sprite),
+        (Without<PercussionNoteVisual>, Without<VocalNoteVisual>),
+    >,
+    mut percussion_notes: Query<
+        (Entity, &mut PercussionNoteVisual, &mut Sprite),
+        (Without<ChartNoteVisual>, Without<VocalNoteVisual>),
+    >,
+    mut vocal_notes: Query<
+        (Entity, &mut VocalNoteVisual, &mut Transform, &mut TextColor),
+        (Without<ChartNoteVisual>, Without<PercussionNoteVisual>),
+    >,
 ) {
-    let chart_notes = session.chart.string_notes();
     let elapsed = time.elapsed_secs() - session.started_at;
+    let Some(performance) = session.runtime_performance.as_ref().ok() else {
+        return;
+    };
     let mut detected_events = Vec::new();
     if let Ok(events) = stream.events.lock() {
         for event in events.try_iter() {
-            if event.instrument.kind == InstrumentKind::Strings {
-                detected_events.push((event.phase, event.note.pitch_note(), event.duration_secs));
-            }
+            detected_events.push((
+                event.instrument.kind,
+                event.instrument.slot,
+                event.phase,
+                event.note.pitch_note(),
+                event.note.midi_note(),
+                event.duration_secs,
+            ));
         }
     }
-    for (phase, pitch, duration) in detected_events {
+    for (kind, slot_index, phase, pitch, midi_note, duration) in detected_events {
         match phase {
-            NotePhase::Start => {
-                let mut best_match = None;
-                for (entity, note, _, _) in &mut notes {
-                    if !note.matched
-                        && (note.start - elapsed).abs() <= 0.25
-                        && cents_error(pitch, note.pitch_hz).abs() <= 90.0
-                    {
-                        best_match = Some(entity);
-                        break;
-                    }
-                }
-                if let Some(entity) = best_match {
-                    if let Ok((_, mut note, _, mut sprite)) = notes.get_mut(entity) {
-                        note.matched = true;
-                        note.sustain_observed = duration;
-                        sprite.color = Color::srgb(0.3, 1.0, 0.45);
-                        stats.correct_hits += 1;
-                        stats
-                            .timing_offsets_ms
-                            .push((elapsed - note.start) * 1000.0);
-                        feedback.message =
-                            format!("HIT  {:+.0} ms", (elapsed - note.start) * 1000.0);
-                        feedback.until = time.elapsed_secs() + 0.75;
-                    }
-                } else {
-                    feedback.message = "WRONG NOTE".into();
-                    feedback.until = time.elapsed_secs() + 0.75;
-                }
-            }
-            NotePhase::Sustain => {
-                for (_, mut note, _, _) in &mut notes {
-                    if note.matched {
-                        note.sustain_observed = note.sustain_observed.max(duration);
-                    }
-                }
-            }
-            NotePhase::End => {
-                let mut ended = None;
-                for (entity, note, _, _) in &mut notes {
-                    if note.matched {
-                        if note.duration <= 0.0
-                            || duration.max(note.sustain_observed) >= note.duration * 0.7
+            NotePhase::Start => match kind {
+                InstrumentKind::Strings => {
+                    let mut best_match = None;
+                    for (entity, note, _, _) in &mut notes {
+                        if note.slot_index == slot_index
+                            && !note.matched
+                            && (note.start - elapsed).abs() <= 0.25
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
                         {
-                            if note.duration > 0.0 {
-                                stats.sustain_successful += 1;
-                            }
-                            ended = Some(entity);
+                            best_match = Some(entity);
                             break;
                         }
                     }
+                    if let Some(entity) = best_match {
+                        if let Ok((_, mut note, _, mut sprite)) = notes.get_mut(entity) {
+                            note.matched = true;
+                            note.sustain_observed = duration;
+                            sprite.color = Color::srgb(0.3, 1.0, 0.45);
+                            if note.required {
+                                stats.correct_hits += 1;
+                                stats
+                                    .timing_offsets_ms
+                                    .push((elapsed - note.start) * 1000.0);
+                                feedback.message =
+                                    format!("HIT  {:+.0} ms", (elapsed - note.start) * 1000.0);
+                            } else {
+                                feedback.message = "OPTIONAL NOTE".into();
+                            }
+                            feedback.until = time.elapsed_secs() + 0.75;
+                        }
+                    } else {
+                        feedback.message = "WRONG NOTE".into();
+                        feedback.until = time.elapsed_secs() + 0.75;
+                    }
                 }
-                if let Some(entity) = ended {
-                    commands.entity(entity).despawn();
+                InstrumentKind::Percussion => {
+                    let best_match = percussion_notes
+                        .iter_mut()
+                        .find(|(_, note, _)| {
+                            note.slot_index == slot_index
+                                && note.trigger_note == Some(midi_note)
+                                && !note.matched
+                                && (note.start - elapsed).abs() <= 0.25
+                        })
+                        .map(|(entity, _, _)| entity);
+                    if let Some(entity) = best_match {
+                        if let Ok((_, mut note, mut sprite)) = percussion_notes.get_mut(entity) {
+                            note.matched = true;
+                            sprite.color = Color::srgb(0.3, 1.0, 0.45);
+                            if note.required {
+                                stats.correct_hits += 1;
+                                stats
+                                    .timing_offsets_ms
+                                    .push((elapsed - note.start) * 1000.0);
+                                feedback.message =
+                                    format!("HIT  {:+.0} ms", (elapsed - note.start) * 1000.0);
+                            } else {
+                                feedback.message = "OPTIONAL DRUM HIT".into();
+                            }
+                            feedback.until = time.elapsed_secs() + 0.75;
+                        }
+                    } else {
+                        feedback.message = "WRONG DRUM".into();
+                        feedback.until = time.elapsed_secs() + 0.75;
+                    }
                 }
-            }
+                InstrumentKind::Voice => {
+                    let mut best_match = None;
+                    for (entity, note, _, _) in &mut vocal_notes {
+                        if note.slot_index == slot_index
+                            && !note.matched
+                            && (note.start - elapsed).abs() <= 0.25
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            best_match = Some(entity);
+                            break;
+                        }
+                    }
+                    if let Some(entity) = best_match {
+                        if let Ok((_, mut note, _, mut color)) = vocal_notes.get_mut(entity) {
+                            note.matched = true;
+                            note.sustain_observed = duration;
+                            *color = TextColor(Color::srgb(0.3, 1.0, 0.45));
+                            if note.required {
+                                stats.correct_hits += 1;
+                                stats
+                                    .timing_offsets_ms
+                                    .push((elapsed - note.start) * 1000.0);
+                                feedback.message = format!(
+                                    "VOCAL HIT  {:+.0} ms",
+                                    (elapsed - note.start) * 1000.0
+                                );
+                            } else {
+                                feedback.message = "OPTIONAL VOCAL".into();
+                            }
+                            feedback.until = time.elapsed_secs() + 0.75;
+                        }
+                    } else {
+                        feedback.message = "WRONG PITCH".into();
+                        feedback.until = time.elapsed_secs() + 0.75;
+                    }
+                }
+            },
+            NotePhase::Sustain => match kind {
+                InstrumentKind::Strings => {
+                    let mut slur_hit = None;
+                    for (entity, mut note, _, mut sprite) in &mut notes {
+                        if note.slot_index == slot_index
+                            && note.slurred_from_previous
+                            && !note.matched
+                            && (note.start - elapsed).abs() <= 0.25
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            note.matched = true;
+                            note.sustain_observed = duration;
+                            sprite.color = Color::srgb(0.3, 1.0, 0.45);
+                            slur_hit = Some((entity, note.required, note.start));
+                            break;
+                        }
+                    }
+                    if let Some((_, required, start)) = slur_hit {
+                        if required {
+                            stats.correct_hits += 1;
+                            stats.timing_offsets_ms.push((elapsed - start) * 1000.0);
+                        }
+                        feedback.message = "SLUR HIT".into();
+                        feedback.until = time.elapsed_secs() + 0.75;
+                    }
+                    for (_, mut note, _, _) in &mut notes {
+                        if note.slot_index == slot_index
+                            && note.matched
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            note.sustain_observed = note.sustain_observed.max(duration);
+                        }
+                    }
+                }
+                InstrumentKind::Voice => {
+                    let mut slur_hit = None;
+                    for (entity, mut note, _, mut color) in &mut vocal_notes {
+                        if note.slot_index == slot_index
+                            && note.slurred_from_previous
+                            && !note.matched
+                            && (note.start - elapsed).abs() <= 0.25
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            note.matched = true;
+                            note.sustain_observed = duration;
+                            *color = TextColor(Color::srgb(0.3, 1.0, 0.45));
+                            slur_hit = Some((entity, note.required, note.start));
+                            break;
+                        }
+                    }
+                    if let Some((_, required, start)) = slur_hit {
+                        if required {
+                            stats.correct_hits += 1;
+                            stats.timing_offsets_ms.push((elapsed - start) * 1000.0);
+                        }
+                        feedback.message = "SLUR HIT".into();
+                        feedback.until = time.elapsed_secs() + 0.75;
+                    }
+                    for (_, mut note, _, _) in &mut vocal_notes {
+                        if note.slot_index == slot_index
+                            && note.matched
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            note.sustain_observed = note.sustain_observed.max(duration);
+                        }
+                    }
+                }
+                InstrumentKind::Percussion => {}
+            },
+            NotePhase::End => match kind {
+                InstrumentKind::Strings => {
+                    let mut ended = Vec::new();
+                    for (entity, note, _, _) in &mut notes {
+                        if note.slot_index == slot_index
+                            && note.matched
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            if note.required
+                                && note.duration > 0.0
+                                && duration.max(note.sustain_observed) >= note.duration * 0.7
+                            {
+                                stats.sustain_successful += 1;
+                            }
+                            ended.push(entity);
+                        }
+                    }
+                    for entity in ended {
+                        commands.entity(entity).despawn();
+                    }
+                }
+                InstrumentKind::Voice => {
+                    let mut ended = Vec::new();
+                    for (entity, note, _, _) in &mut vocal_notes {
+                        if note.slot_index == slot_index
+                            && note.matched
+                            && cents_error(pitch, note.pitch_hz).abs() <= 90.0
+                        {
+                            if note.required
+                                && note.duration > 0.0
+                                && duration.max(note.sustain_observed) >= note.duration * 0.7
+                            {
+                                stats.sustain_successful += 1;
+                            }
+                            ended.push(entity);
+                        }
+                    }
+                    for entity in ended {
+                        commands.entity(entity).despawn();
+                    }
+                }
+                InstrumentKind::Percussion => {}
+            },
         }
     }
     for (_, mut note, mut transform, mut sprite) in &mut notes {
         if !note.matched && !note.missed && elapsed > note.start + 0.25 {
             note.missed = true;
-            feedback.message = "MISS".into();
-            feedback.until = time.elapsed_secs() + 0.75;
+            if note.required {
+                feedback.message = "MISS".into();
+                feedback.until = time.elapsed_secs() + 0.75;
+            }
         }
         let head_y = CHART_HIT_LINE_Y + (note.start - elapsed) * CHART_NOTE_SPEED;
         let height = (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, 360.0);
         sprite.custom_size = Some(Vec2::new(108.0, height));
         transform.translation.y = head_y + height * 0.5;
     }
-    let chart_end = chart_notes
-        .iter()
-        .map(|note| note.start + note.duration)
-        .fold(0.0, f32::max);
-    if elapsed > chart_end + 1.0 {
+    for (_, mut note, _) in &mut percussion_notes {
+        if !note.matched && !note.missed && elapsed > note.start + 0.25 {
+            note.missed = true;
+            if note.required {
+                feedback.message = "MISS DRUM".into();
+                feedback.until = time.elapsed_secs() + 0.75;
+            }
+        }
+    }
+    for (_, mut note, mut transform, mut color) in &mut vocal_notes {
+        if !note.matched && !note.missed && elapsed > note.start + 0.25 {
+            note.missed = true;
+            if note.required {
+                feedback.message = "MISS VOCAL".into();
+                feedback.until = time.elapsed_secs() + 0.75;
+            }
+        }
+        transform.translation.y = CHART_HIT_LINE_Y + (note.start - elapsed) * CHART_NOTE_SPEED;
+        if note.missed {
+            *color = TextColor(Color::srgb(1.0, 0.3, 0.3));
+        }
+    }
+    if elapsed > performance.duration_seconds + 1.0 {
         next_state.set(AppState::ChartReview);
     }
     if let Ok(mut text) = feedback_text.single_mut() {
@@ -1212,11 +1798,7 @@ pub(crate) fn chart_review_display(
     };
     *text = Text::new(format!(
         "OPEN BAND  //  SONG REVIEW\n\n{}\nTUNING SETUP: {tuning_setup}\n{runtime_status}\n\nCORRECT HITS  {:>3} / {:<3}\nSUSTAIN SUCCESS {:>5.1}%\nAVG ATTACK OFFSET {:>+6.1} ms\n\nEnter: songs     Esc: home",
-        session.chart.title,
-        stats.correct_hits,
-        stats.total_notes.max(session.chart.string_notes().len()),
-        sustain_percent,
-        average_offset,
+        session.chart.title, stats.correct_hits, stats.total_notes, sustain_percent, average_offset,
     ));
     // /\ AI_CODE /\
 }

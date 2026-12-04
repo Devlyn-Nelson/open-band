@@ -742,9 +742,10 @@ String events may also describe notation and intended performance guidance:
 
 These fields preserve `note` as the event's pitch. The performance compiler resolves
 string/fret preferences into runtime targets, with source-linked warnings when a preference
-cannot be honored; gameplay feedback and scoring for the techniques remain future work.
-The current fret/note label mode is configured by `CHART_NOTE_DISPLAY` in `src/domain.rs`
-and supports `Fret`, `Note`, or `Both`.
+cannot be honored. Chart gameplay shows the resolved targets and relevant technique,
+dynamic, and articulation guidance; hit matching is still based on pitch and timing rather
+than technique-specific detection or scoring. The current fret/note label mode is configured
+by `CHART_NOTE_DISPLAY` in `src/screens/songs/mod.rs` and supports `Fret`, `Note`, or `Both`.
 
 Performance events may also carry selection metadata:
 
@@ -961,16 +962,17 @@ Audio callbacks stay real-time safe: they downmix samples and enqueue bounded au
 
 ## Current Limitations
 
-- Audio events are generated from detected playing onsets, not from a song chart.
+- Live-session events are generated from detected playing onsets; chart gameplay instead
+  compiles saved charts into timed runtime targets and judges live input against them.
 - Pitch detection uses a normalized period search and is more stable across signal levels, but it can still produce errors with heavy noise, distortion, chords, harmonics, and vocals.
 - Bass lanes now choose the nearest physical string by pitch (`B-E-A-D-G` for five-string and `E-A-D-G` for four-string), but pitch alone cannot distinguish the same note played on different frets and strings.
 - The per-string open-note detector that improves bass menu navigation has not been implemented for chart gameplay; fretted notes during gameplay still rely on the general YIN pitch detector.
 - Guitar events still use pitch bands rather than string and fret recognition.
 - Strum direction is not detected.
-- MIDI drum mapping is a small General MIDI-style mapping and is not configurable yet.
-- Vocal gameplay does not yet compare pitch against lyric or melody targets.
+- Chart percussion targets route through the bound runtime kit's MIDI triggers; velocity-sensitive and technique-specific scoring are not implemented.
+- Chart vocals display lyric/syllable prompts and compare detected pitch with runtime vocal targets, but microphone pitch confidence and melody guidance remain basic.
 - The calibration screen displays signal activity and instrument-specific tuner feedback, and persists the selected devices, bass mode, and accepted latency result; it does not yet save gain, noise-floor, or pitch calibration values.
-- The gameplay highway is still a visual and keyboard-test prototype.
+- Chart timing currently uses the runtime performance clock rather than audio playback. The string and percussion highway layout is still fixed and does not yet create a dynamic view for multiple parts.
 
 ## Likely Next Steps
 
@@ -990,13 +992,13 @@ Audio callbacks stay real-time safe: they downmix samples and enqueue bounded au
 - Add an optional noise gate and input gain controls.
 - Consider a dedicated DSP crate or worker pool once analysis becomes more expensive.
 
-### 3. Build chart-driven gameplay
+### 3. Build chart-driven gameplay — Runtime integration complete
 
-- Define a song chart format containing note time, duration, lane, instrument, and difficulty.
-- Add a song clock driven by audio playback rather than by event arrival.
-- Match detected input against chart targets with configurable timing windows.
-- Add sustain notes, chords, hammer-ons, pull-offs, slides, bends, and vocal phrases.
-- Separate live instrument events from chart notes so events judge gameplay instead of creating notes spontaneously.
+Saved charts compile into absolute-time runtime targets for strings, percussion, and voice.
+Gameplay renders and scores required targets against slot-bound live input, including
+sustains, chords, slurs, lyric prompts, and configured MIDI kit triggers. Remaining work
+includes audio playback as the chart clock, configurable timing windows, and technique-specific
+detection/scoring.
 
 ### 4. Add instrument-specific gameplay
 
