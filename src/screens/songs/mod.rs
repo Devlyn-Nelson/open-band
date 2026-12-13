@@ -2,6 +2,12 @@ use inlet::InletEvent;
 
 use crate::*;
 
+mod binding;
+mod highway;
+mod tuning;
+pub(crate) use binding::{chart_players_system, setup_chart_players};
+pub(crate) use tuning::{chart_tuning_check_system, setup_chart_tuning_check};
+
 pub(crate) const CHART_HIT_LINE_Y: f32 = -250.0;
 pub(crate) const CHART_NOTE_SPEED: f32 = 260.0;
 
@@ -65,6 +71,7 @@ pub(crate) struct TuningSetupSession {
     pub(crate) summary: String,
     pub(crate) options: Vec<TuningSetupOption>,
     pub(crate) selected: usize,
+    pub(crate) bindings: Vec<TrackBindingOverride>,
 }
 // /\ AI_CODE /\
 
@@ -104,6 +111,9 @@ pub(crate) struct ChartCountdownText;
 #[derive(Component)]
 pub(crate) struct ChartNoteVisual {
     pub(crate) slot_index: usize,
+    pub(crate) lane_x: f32,
+    pub(crate) hit_line_y: f32,
+    pub(crate) top_y: f32,
     pub(crate) start: f32,
     pub(crate) duration: f32,
     pub(crate) pitch_hz: f32,
@@ -118,6 +128,9 @@ pub(crate) struct ChartNoteVisual {
 #[derive(Component)]
 pub(crate) struct PercussionNoteVisual {
     pub(crate) slot_index: usize,
+    pub(crate) lane_x: f32,
+    pub(crate) hit_line_y: f32,
+    pub(crate) top_y: f32,
     pub(crate) trigger_note: Option<u8>,
     pub(crate) start: f32,
     pub(crate) duration: f32,
@@ -130,6 +143,8 @@ pub(crate) struct PercussionNoteVisual {
 #[derive(Component)]
 pub(crate) struct VocalNoteVisual {
     pub(crate) slot_index: usize,
+    pub(crate) lane_y: f32,
+    pub(crate) hit_x: f32,
     pub(crate) start: f32,
     pub(crate) duration: f32,
     pub(crate) pitch_hz: f32,
@@ -354,18 +369,32 @@ fn begin_chart_countdown(
     chart: Chart,
     tuning_choice: TuningSetupChoice,
     slots: &[InstrumentSlot],
+    overrides: &[TrackBindingOverride],
     commands: &mut Commands,
     next_state: &mut NextState<AppState>,
     time: &Time,
 ) {
-    let runtime_performance = compile_chart_session_performance(&chart, slots, &tuning_choice);
+    let runtime_performance =
+        compile_chart_session_with_bindings(&chart, slots, &tuning_choice, overrides);
+    let check = runtime_performance
+        .as_ref()
+        .ok()
+        .map(|performance| tuning::TuningCheck::from_performance(performance, slots));
+    let needs_check = check.as_ref().is_some_and(|check| !check.ready());
+    if let Some(check) = check {
+        commands.insert_resource(check);
+    }
     commands.insert_resource(ChartSession {
         chart,
         started_at: time.elapsed_secs() + 5.0,
         tuning_choice,
         runtime_performance,
     });
-    next_state.set(AppState::ChartCountdown);
+    next_state.set(if needs_check {
+        AppState::ChartTuningCheck
+    } else {
+        AppState::ChartCountdown
+    });
 }
 
 /// Compile the selected conversion choice without modifying the authored chart.
@@ -376,6 +405,71 @@ fn compile_chart_session_performance(
     slots: &[InstrumentSlot],
     tuning_choice: &TuningSetupChoice,
 ) -> Result<Performance, Vec<String>> {
+    compile_chart_session_with_bindings(chart, slots, tuning_choice, &[])
+}
+
+/// Compile player-selected part bindings and tuning choices without modifying the score. AI_CODE
+fn compile_chart_session_with_bindings(
+    chart: &Chart,
+    slots: &[InstrumentSlot],
+    tuning_choice: &TuningSetupChoice,
+    overrides: &[TrackBindingOverride],
+) -> Result<Performance, Vec<String>> {
+    let selected_tracks = if overrides.is_empty() {
+        let automatic = compile_performance_with_tuning_conversion(
+            chart,
+            PerformanceOptions::default(),
+            slots,
+            &[],
+            TuningConversionOptions::default(),
+        )?;
+        let report = automatic.binding_report.as_ref().unwrap();
+        let issues = report
+            .issues
+            .iter()
+            .filter(|issue| issue.kind != RuntimeBindingIssueKind::Missing)
+            .map(|issue| issue.message.clone())
+            .collect::<Vec<_>>();
+        if !issues.is_empty() {
+            return Err(issues);
+        }
+        report
+            .bindings
+            .iter()
+            .map(|binding| binding.track_index)
+            .collect::<Vec<_>>()
+    } else {
+        overrides
+            .iter()
+            .map(|binding| binding.track_index)
+            .collect::<Vec<_>>()
+    };
+    if selected_tracks.is_empty() {
+        return Err(vec![
+            "Select at least one part and assign its input to start gameplay".into(),
+        ]);
+    }
+    let counts = [
+        InstrumentKind::Strings,
+        InstrumentKind::Percussion,
+        InstrumentKind::Voice,
+    ]
+    .map(|kind| {
+        selected_tracks
+            .iter()
+            .filter(|index| {
+                chart
+                    .tracks
+                    .get(**index)
+                    .is_some_and(|track| track.kind == kind)
+            })
+            .count()
+    });
+    if counts[0] > 3 || counts[1] > 1 || counts[2] > 2 {
+        return Err(vec![
+            "Prototype supports up to 3 string parts, 1 drum part, and 2 vocalists".into(),
+        ]);
+    }
     let conversion_options = match tuning_choice {
         TuningSetupChoice::ApplyGlobalTransposition(shift) => TuningConversionOptions {
             global_transposition_semitones: Some(*shift),
@@ -385,13 +479,24 @@ fn compile_chart_session_performance(
             TuningConversionOptions::default()
         }
     };
-    compile_performance_with_tuning_conversion(
+    let performance = compile_performance_for_tracks(
         chart,
         PerformanceOptions::default(),
         slots,
-        &[],
+        overrides,
         conversion_options,
-    )
+        Some(&selected_tracks),
+    )?;
+    if let Some(report) = &performance.binding_report
+        && !report.is_ready()
+    {
+        return Err(report
+            .issues
+            .iter()
+            .map(|issue| issue.message.clone())
+            .collect());
+    }
+    Ok(performance)
 }
 
 /// Assess runtime tuning compatibility and build the optional pre-play choices.
@@ -402,12 +507,21 @@ fn build_tuning_setup_session(
     slots: &[InstrumentSlot],
     tuning_library: &[NamedTuning],
 ) -> Result<Option<TuningSetupSession>, Vec<String>> {
-    let performance = compile_performance_with_tuning_conversion(
+    build_tuning_setup_with_bindings(chart, slots, tuning_library, &[])
+}
+
+/// Preserve explicit player assignments through conversion and physical-retuning choices. AI_CODE
+fn build_tuning_setup_with_bindings(
+    chart: &Chart,
+    slots: &[InstrumentSlot],
+    tuning_library: &[NamedTuning],
+    bindings: &[TrackBindingOverride],
+) -> Result<Option<TuningSetupSession>, Vec<String>> {
+    let performance = compile_chart_session_with_bindings(
         chart,
-        PerformanceOptions::default(),
         slots,
-        &[],
-        TuningConversionOptions::default(),
+        &TuningSetupChoice::KeepCurrent,
+        bindings,
     )?;
     let Some(binding_report) = performance.binding_report.as_ref() else {
         return Ok(None);
@@ -519,6 +633,7 @@ fn build_tuning_setup_session(
         summary: summary_lines.join("\n\n"),
         options,
         selected: 0,
+        bindings: bindings.to_vec(),
     }))
 }
 // /\ AI_CODE /\
@@ -537,7 +652,33 @@ fn start_selected_chart(
     let Some(chart) = menu.charts.get(menu.selected).cloned() else {
         return;
     };
-    match build_tuning_setup_session(&chart, &selection.slots, &selection.tuning_library) {
+    match binding::request(&chart, &selection.slots, commands) {
+        Ok(true) => next_state.set(AppState::ChartPlayerSetup),
+        Ok(false) => {
+            if let Err(errors) = prepare_chart(chart, selection, &[], commands, next_state, time) {
+                menu.notice = Some(format!("Cannot start song: {}", errors.join("; ")));
+            }
+        }
+        Err(errors) => menu.notice = Some(format!("Cannot start song: {}", errors.join("; "))),
+    }
+    // /\ AI_CODE /\
+}
+
+/// Start the selected song only after its player assignments and conversion validate. AI_CODE
+fn prepare_chart(
+    chart: Chart,
+    selection: &DeviceSelection,
+    bindings: &[TrackBindingOverride],
+    commands: &mut Commands,
+    next_state: &mut NextState<AppState>,
+    time: &Time,
+) -> Result<(), Vec<String>> {
+    match build_tuning_setup_with_bindings(
+        &chart,
+        &selection.slots,
+        &selection.tuning_library,
+        bindings,
+    ) {
         Ok(Some(setup)) => {
             commands.insert_resource(setup);
             next_state.set(AppState::ChartTuningSetup);
@@ -546,26 +687,14 @@ fn start_selected_chart(
             chart,
             TuningSetupChoice::KeepCurrent,
             &selection.slots,
+            bindings,
             commands,
             next_state,
             time,
         ),
-        Err(errors) => {
-            menu.notice = Some(format!(
-                "Could not assess runtime tuning; continuing with current setup: {}",
-                errors.join("; ")
-            ));
-            begin_chart_countdown(
-                chart,
-                TuningSetupChoice::KeepCurrent,
-                &selection.slots,
-                commands,
-                next_state,
-                time,
-            );
-        }
+        Err(errors) => return Err(errors),
     }
-    // /\ AI_CODE /\
+    Ok(())
 }
 
 /// AI_CODE
@@ -719,6 +848,7 @@ pub(crate) fn chart_tuning_setup_input(
                     setup.chart.clone(),
                     option.choice,
                     &selection.slots,
+                    &setup.bindings,
                     &mut commands,
                     &mut next_state,
                     &time,
@@ -805,6 +935,251 @@ mod tests {
             }),
             ..InstrumentSlot::default_for(InstrumentKind::Strings)
         }
+    }
+
+    /// Six explicit players produce four highways and two separate vocal parts. AI_CODE
+    #[test]
+    fn six_player_runtime_spawns_bound_gameplay_scene() {
+        let mut chart: Chart =
+            serde_json::from_str(include_str!("../../../charts/easy-band-jam.json")).unwrap();
+        let mut guitar = chart.tracks[1].clone();
+        guitar.name = "Rhythm".into();
+        let mut vocal_chart = serde_json::to_value(tuning_test_chart()).unwrap();
+        vocal_chart["tracks"][0] = serde_json::json!({ "name": "Voice", "kind": "voice",
+            "phrases": [{ "start": 0, "duration_ticks": 960, "text": "la",
+                "notes": [{ "start": 0, "length": 4, "note": "C4" }] }] });
+        let vocal_chart: Chart = serde_json::from_value(vocal_chart).unwrap();
+        let mut voice = vocal_chart.tracks[0].clone();
+        chart.tracks.push(voice.clone());
+        voice.name = "Harmony".into();
+        chart.tracks.push(guitar);
+        chart.tracks.push(voice);
+        let slots = chart
+            .tracks
+            .iter()
+            .map(|track| InstrumentSlot {
+                tuning: track.tuning.clone(),
+                kit: track.kit.clone(),
+                ..InstrumentSlot::default_for(track.kind)
+            })
+            .collect::<Vec<_>>();
+        let overrides = (0..chart.tracks.len())
+            .map(|index| TrackBindingOverride {
+                track_index: index,
+                slot_index: index,
+            })
+            .collect::<Vec<_>>();
+        let performance = compile_chart_session_with_bindings(
+            &chart,
+            &slots,
+            &TuningSetupChoice::KeepCurrent,
+            &overrides,
+        )
+        .unwrap();
+        let highways = highway::from_performance(&performance, 1200.0);
+        assert_eq!(highways.len(), 4);
+        assert_eq!(
+            highways
+                .iter()
+                .map(|highway| highway.lanes)
+                .collect::<Vec<_>>(),
+            vec![4, 6, 4, 6]
+        );
+        assert!(!tuning::TuningCheck::from_performance(&performance, &slots).ready());
+        let (total_notes, sustain_expected) = required_performance_counts(&performance);
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(ChartSession {
+            chart,
+            started_at: 0.0,
+            tuning_choice: TuningSetupChoice::KeepCurrent,
+            runtime_performance: Ok(performance),
+        });
+        app.insert_resource(InstrumentStream::test_stub());
+        app.insert_resource(ChartStats {
+            total_notes,
+            sustain_expected,
+            ..default()
+        });
+        app.insert_resource(ChartFeedback::default());
+        app.insert_resource(NextState::<AppState>::default());
+        app.add_systems(Startup, setup_chart_gameplay);
+        app.add_systems(
+            Update,
+            (
+                chart_gameplay_system,
+                percussion_note_motion,
+                chart_note_visibility,
+            )
+                .chain(),
+        );
+        app.update();
+        let mut vocals = app.world_mut().query::<&VocalNoteVisual>();
+        let vocal_slots = vocals
+            .iter(app.world())
+            .map(|note| note.slot_index)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(vocal_slots.len(), 2);
+        let mut strings = app.world_mut().query::<&ChartNoteVisual>();
+        let string_slots = strings
+            .iter(app.world())
+            .map(|note| note.slot_index)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(string_slots.len(), 3);
+    }
+
+    /// The actual multi-part song plays with one bass highway and no inactive score targets. AI_CODE
+    #[test]
+    fn freak_on_a_leash_plays_with_only_bass() {
+        let chart: Chart =
+            serde_json::from_str(include_str!("../../../charts/freak-on-a-leash.json")).unwrap();
+        let original = serde_json::to_value(&chart).unwrap();
+        let bass_index = chart
+            .tracks
+            .iter()
+            .position(|track| track.name == "Bass")
+            .unwrap();
+        let slot = string_slot(&["B0", "E1", "A1", "D2", "G2"]);
+        let overrides = [TrackBindingOverride {
+            track_index: bass_index,
+            slot_index: 0,
+        }];
+        let performance = compile_chart_session_with_bindings(
+            &chart,
+            &[slot],
+            &TuningSetupChoice::KeepCurrent,
+            &overrides,
+        )
+        .unwrap();
+        assert_eq!(performance.tracks.len(), 1);
+        assert_eq!(performance.tracks[0].track_index, bass_index);
+        assert!(
+            performance.tracks[0]
+                .events
+                .iter()
+                .all(|event| event.source.track_index == bass_index)
+        );
+        let report = performance.binding_report.as_ref().unwrap();
+        assert!(report.is_ready());
+        assert_eq!(report.track_count, 1);
+        let highways = highway::from_performance(&performance, 1200.0);
+        assert_eq!(highways.len(), 1);
+        assert_eq!(highways[0].lanes, 5);
+        assert_eq!(highways[0].track_index, bass_index);
+        assert!(
+            performance
+                .tuning_conversion_reports
+                .iter()
+                .all(|report| report.track_index == bass_index)
+        );
+        let (total_notes, _) = required_performance_counts(&performance);
+        assert!(total_notes > 0);
+        assert_eq!(
+            total_notes,
+            performance.tracks[0]
+                .events
+                .iter()
+                .filter(|event| event.required)
+                .count()
+        );
+        assert_eq!(serde_json::to_value(&chart).unwrap(), original);
+
+        let mut app = App::new();
+        app.insert_resource(ChartSession {
+            chart,
+            started_at: 0.0,
+            tuning_choice: TuningSetupChoice::KeepCurrent,
+            runtime_performance: Ok(performance),
+        });
+        app.add_systems(Startup, setup_chart_gameplay);
+        app.update();
+        let mut notes = app.world_mut().query::<&ChartNoteVisual>();
+        assert_eq!(notes.iter(app.world()).count(), total_notes);
+        let mut drums = app.world_mut().query::<&PercussionNoteVisual>();
+        assert_eq!(drums.iter(app.world()).count(), 0);
+        let mut vocals = app.world_mut().query::<&VocalNoteVisual>();
+        assert_eq!(vocals.iter(app.world()).count(), 0);
+    }
+
+    /// Inactive parts do not consume player limits or renumber the selected source track. AI_CODE
+    #[test]
+    fn selected_part_preserves_source_index_and_ignores_inactive_roster() {
+        let mut chart = tuning_test_chart();
+        chart.tracks = vec![chart.tracks[0].clone(); 5];
+        let slots = [string_slot(&["E1", "A1", "D2", "G2"])];
+        let performance = compile_chart_session_with_bindings(
+            &chart,
+            &slots,
+            &TuningSetupChoice::KeepCurrent,
+            &[TrackBindingOverride {
+                track_index: 3,
+                slot_index: 0,
+            }],
+        )
+        .unwrap();
+        assert_eq!(performance.tracks[0].track_index, 3);
+        assert_eq!(performance.tracks[0].events[0].source.track_index, 3);
+        assert_eq!(highway::from_performance(&performance, 1200.0).len(), 1);
+        assert_eq!(required_performance_counts(&performance).0, 1);
+        assert!(
+            compile_chart_session_with_bindings(
+                &chart,
+                &slots,
+                &TuningSetupChoice::KeepCurrent,
+                &[
+                    TrackBindingOverride {
+                        track_index: 3,
+                        slot_index: 0
+                    },
+                    TrackBindingOverride {
+                        track_index: 4,
+                        slot_index: 0
+                    }
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    /// At least one runtime player is needed, and active rosters must fit prototype limits. AI_CODE
+    #[test]
+    fn gameplay_rejects_missing_bindings_and_excess_parts() {
+        let mut chart = tuning_test_chart();
+        assert!(
+            compile_chart_session_performance(&chart, &[], &TuningSetupChoice::KeepCurrent)
+                .is_err()
+        );
+        chart.tracks = vec![chart.tracks[0].clone(); 4];
+        let slots = vec![string_slot(&["E1", "A1", "D2", "G2"]); 4];
+        let overrides = (0..4)
+            .map(|index| TrackBindingOverride {
+                track_index: index,
+                slot_index: index,
+            })
+            .collect::<Vec<_>>();
+        let errors = compile_chart_session_with_bindings(
+            &chart,
+            &slots,
+            &TuningSetupChoice::KeepCurrent,
+            &overrides,
+        )
+        .unwrap_err();
+        assert!(errors[0].contains("up to 3 string parts"));
+    }
+
+    /// Runtime lane counts can differ from score tuning; unbound performance has no highways. AI_CODE
+    #[test]
+    fn highway_lane_counts_follow_runtime_bindings() {
+        let chart = tuning_test_chart();
+        let slot = string_slot(&["E1", "A1", "D2", "G2", "B2", "E3", "A3"]);
+        let performance =
+            compile_chart_session_performance(&chart, &[slot], &TuningSetupChoice::KeepCurrent)
+                .unwrap();
+        assert_eq!(highway::from_performance(&performance, 1200.0)[0].lanes, 7);
+        assert_eq!(chart.tracks[0].tuning.as_ref().unwrap().strings.len(), 4);
+        let unbound =
+            compile_performance_with_options(&chart, PerformanceOptions::default()).unwrap();
+        assert!(highway::from_performance(&unbound, 1200.0).is_empty());
     }
 
     /// Gameplay counts and routes only compiled targets with runtime slot bindings. AI_CODE
@@ -1038,7 +1413,11 @@ pub(crate) fn chart_countdown_system(
 }
 
 /// AI_CODE
-pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSession>) {
+pub(crate) fn setup_chart_gameplay(
+    mut commands: Commands,
+    session: Res<ChartSession>,
+    windows: Query<&Window>,
+) {
     commands.spawn((
         Text2d::new(""),
         TextFont {
@@ -1046,7 +1425,7 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
             ..default()
         },
         TextColor(Color::srgb(0.3, 1.0, 0.45)),
-        Transform::from_xyz(0.0, 245.0, 6.0),
+        Transform::from_xyz(0.0, -325.0, 6.0),
         ChartFeedbackText,
         ChartEntity,
     ));
@@ -1065,39 +1444,6 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
         Transform::from_xyz(0.0, 320.0, 5.0),
         ChartEntity,
     ));
-    let strings = ["B", "E", "A", "D", "G"];
-    for (string, label) in strings.into_iter().enumerate() {
-        let x = -360.0 + string as f32 * 180.0;
-        commands.spawn((
-            Sprite {
-                color: Color::srgba(0.25, 0.3, 0.4, 0.65),
-                custom_size: Some(Vec2::new(3.0, 570.0)),
-                ..default()
-            },
-            Transform::from_xyz(x, 0.0, 0.0),
-            ChartEntity,
-        ));
-        commands.spawn((
-            Text2d::new(label),
-            TextFont {
-                font_size: FontSize::Px(18.0),
-                ..default()
-            },
-            TextColor(Color::srgb(0.65, 0.75, 0.9)),
-            Transform::from_xyz(x, 285.0, 2.0),
-            ChartEntity,
-        ));
-    }
-    commands.spawn((
-        Sprite {
-            color: Color::srgb(1.0, 0.8, 0.2),
-            custom_size: Some(Vec2::new(760.0, 5.0)),
-            ..default()
-        },
-        Transform::from_xyz(0.0, CHART_HIT_LINE_Y, 1.0),
-        ChartEntity,
-    ));
-
     let performance = match &session.runtime_performance {
         Ok(performance) => performance,
         Err(errors) => {
@@ -1123,16 +1469,20 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
     if let Some(report) = &performance.binding_report {
         diagnostics.extend(report.issues.iter().map(|issue| issue.message.clone()));
     }
-    let percussion_lanes = performance
-        .binding_report
-        .as_ref()
-        .into_iter()
-        .flat_map(|report| report.bindings.iter())
-        .filter_map(|binding| binding.runtime_kit.as_ref().map(|kit| kit.lanes))
-        .max()
-        .unwrap_or(4)
-        .max(1);
-    let mut has_percussion = false;
+    let width = windows
+        .single()
+        .map(|window| window.width() - 80.0)
+        .unwrap_or(1200.0);
+    let highways = highway::from_performance(performance, width);
+    let models = build_chart_highways(performance, width);
+    for highway in &highways {
+        let model = models
+            .iter()
+            .find(|model| model.track_index == highway.track_index)
+            .unwrap();
+        highway::spawn(&mut commands, highway, model);
+    }
+    let mut vocal_row = 0;
     for track in &performance.tracks {
         let Some(slot_index) = runtime_slot_index(performance, track.track_index) else {
             diagnostics.push(format!(
@@ -1152,14 +1502,57 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
             })
             .and_then(|binding| binding.runtime_kit.as_ref());
 
+        let highway = highways
+            .iter()
+            .find(|highway| highway.track_index == track.track_index);
+        let vocal_y = 275.0 - vocal_row as f32 * 55.0;
+        if track.kind == InstrumentKind::Voice {
+            commands.spawn((
+                Text2d::new(format!("{} / P{}", track.name, slot_index + 1)),
+                TextFont {
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+                Transform::from_xyz(-500.0, vocal_y + 20.0, 3.0),
+                ChartEntity,
+            ));
+            commands.spawn((
+                Sprite::from_color(Color::srgb(0.2, 0.3, 0.3), Vec2::new(width, 2.0)),
+                Transform::from_xyz(0.0, vocal_y, 0.0),
+                ChartEntity,
+            ));
+            commands.spawn((
+                Sprite::from_color(Color::WHITE, Vec2::new(3.0, 34.0)),
+                Transform::from_xyz(-width / 2.0 + 100.0, vocal_y, 2.0),
+                ChartEntity,
+            ));
+            vocal_row += 1;
+        }
+        let vocal_pitches = track
+            .events
+            .iter()
+            .filter_map(|event| {
+                if let RuntimeTarget::Voice(target) = &event.target {
+                    Some(target.midi)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let vocal_min = vocal_pitches.iter().min().copied().unwrap_or(60) as f32;
+        let vocal_range =
+            (vocal_pitches.iter().max().copied().unwrap_or(72) as f32 - vocal_min).max(1.0);
+
         for event in &track.events {
             let guidance = runtime_guidance_label(event);
             match &event.target {
                 RuntimeTarget::Strings(target) => {
-                    let x = -360.0 + target.string.min(4) as f32 * 180.0;
+                    let Some(highway) = highway else { continue };
+                    let x = highway.lane_x(target.string);
                     let mut label = match CHART_NOTE_DISPLAY {
                         NoteDisplayMode::Fret => format!("{}", target.fret),
-                        NoteDisplayMode::Note => target.note_name.clone(),
+                        NoteDisplayMode::Note => format!("{} {}", target.fret, target.note_name),
                         NoteDisplayMode::Both => {
                             format!("{}\n{}", target.fret, target.note_name)
                         }
@@ -1175,12 +1568,15 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
                                 } else {
                                     0.45
                                 }),
-                                custom_size: Some(Vec2::new(108.0, 8.0)),
+                                custom_size: Some(Vec2::new(highway.lane_width() * 0.8, 8.0)),
                                 ..default()
                             },
                             Transform::from_xyz(x, 300.0, 3.0),
                             ChartNoteVisual {
                                 slot_index,
+                                lane_x: x,
+                                hit_line_y: highway.hit_y,
+                                top_y: highway.top_y,
                                 start: event.start_seconds,
                                 duration: event.duration_seconds,
                                 pitch_hz: target.frequency_hz,
@@ -1205,7 +1601,7 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
                         });
                 }
                 RuntimeTarget::Percussion(target) => {
-                    has_percussion = true;
+                    let Some(highway) = highway else { continue };
                     let trigger_note = midi_trigger_note(runtime_kit, &target.piece);
                     if trigger_note.is_none() {
                         diagnostics.push(format!(
@@ -1214,15 +1610,13 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
                         ));
                     }
                     let spans_lanes = target.lane_span.is_some();
-                    let lane_x = |lane: usize| {
-                        460.0 + lane.min(percussion_lanes.saturating_sub(1)) as f32 * 70.0
-                    };
-                    let left_edge = lane_x(0) - 30.0;
-                    let right_edge = lane_x(percussion_lanes.saturating_sub(1)) + 30.0;
+                    let lane_x = |lane: usize| highway.lane_x(lane);
+                    let left_edge = highway.center - highway.width / 2.0;
+                    let right_edge = highway.center + highway.width / 2.0;
                     let (x, width) = if spans_lanes {
                         ((left_edge + right_edge) / 2.0, right_edge - left_edge)
                     } else {
-                        (lane_x(target.lane.unwrap_or(0)), 60.0)
+                        (lane_x(target.lane.unwrap_or(0)), highway.lane_width() * 0.8)
                     };
                     let color = target
                         .lane_span
@@ -1244,6 +1638,9 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
                             Transform::from_xyz(x, 300.0, 3.0),
                             PercussionNoteVisual {
                                 slot_index,
+                                lane_x: x,
+                                hit_line_y: highway.hit_y,
+                                top_y: highway.top_y,
                                 trigger_note,
                                 start: event.start_seconds,
                                 duration: event.duration_seconds,
@@ -1284,47 +1681,49 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
                     if !guidance.is_empty() {
                         label.push_str(&format!("\n{guidance}"));
                     }
-                    commands.spawn((
-                        Text2d::new(label),
-                        TextFont {
-                            font_size: FontSize::Px(18.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.75, 0.8, 1.0)),
-                        Transform::from_xyz(
-                            -300.0 + (track.track_index % 7) as f32 * 100.0,
-                            300.0,
-                            3.0,
-                        ),
-                        VocalNoteVisual {
-                            slot_index,
-                            start: event.start_seconds,
-                            duration: event.duration_seconds,
-                            pitch_hz: target.frequency_hz,
-                            required: event.required,
-                            slurred_from_previous: event.slurred_from_previous,
-                            matched: false,
-                            missed: false,
-                            sustain_observed: 0.0,
-                        },
-                        ChartEntity,
-                    ));
+                    commands
+                        .spawn((
+                            Text2d::new(label),
+                            TextFont {
+                                font_size: FontSize::Px(18.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.75, 0.8, 1.0)),
+                            Transform::from_xyz(0.0, vocal_y, 3.0),
+                            VocalNoteVisual {
+                                slot_index,
+                                lane_y: vocal_y
+                                    + ((target.midi as f32 - vocal_min) / vocal_range - 0.5) * 24.0,
+                                hit_x: -width / 2.0 + 100.0,
+                                start: event.start_seconds,
+                                duration: event.duration_seconds,
+                                pitch_hz: target.frequency_hz,
+                                required: event.required,
+                                slurred_from_previous: event.slurred_from_previous,
+                                matched: false,
+                                missed: false,
+                                sustain_observed: 0.0,
+                            },
+                            ChartEntity,
+                        ))
+                        .with_children(|parent| {
+                            parent.spawn((
+                                Sprite::from_color(
+                                    Color::srgb(0.4, 0.85, 0.8),
+                                    Vec2::new(
+                                        (event.duration_seconds * CHART_NOTE_SPEED).max(12.0),
+                                        6.0,
+                                    ),
+                                ),
+                                Transform::from_xyz(
+                                    event.duration_seconds * CHART_NOTE_SPEED / 2.0,
+                                    0.0,
+                                    -1.0,
+                                ),
+                            ));
+                        });
                 }
             }
-        }
-    }
-    if has_percussion {
-        for lane in 0..percussion_lanes {
-            let x = 460.0 + lane as f32 * 70.0;
-            commands.spawn((
-                Sprite {
-                    color: Color::srgba(0.25, 0.3, 0.4, 0.5),
-                    custom_size: Some(Vec2::new(3.0, 570.0)),
-                    ..default()
-                },
-                Transform::from_xyz(x, 0.0, 0.0),
-                ChartEntity,
-            ));
         }
     }
     if !diagnostics.is_empty() {
@@ -1335,7 +1734,7 @@ pub(crate) fn setup_chart_gameplay(mut commands: Commands, session: Res<ChartSes
                 ..default()
             },
             TextColor(Color::srgb(1.0, 0.65, 0.2)),
-            Transform::from_xyz(0.0, 200.0, 6.0),
+            Transform::from_xyz(0.0, -350.0, 6.0),
             ChartEntity,
         ));
     }
@@ -1382,8 +1781,9 @@ pub(crate) fn percussion_note_motion(
 ) {
     let elapsed = time.elapsed_secs() - session.started_at;
     for (note, mut transform, mut sprite) in &mut notes {
-        let head_y = CHART_HIT_LINE_Y + (note.start - elapsed) * CHART_NOTE_SPEED;
-        let height = (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, 360.0);
+        let head_y = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
+        let height =
+            (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, (note.top_y - head_y).max(8.0));
         let width = sprite.custom_size.map_or(60.0, |size| size.x);
         sprite.custom_size = Some(Vec2::new(width, height));
         transform.translation.y = head_y + height * 0.5;
@@ -1657,9 +2057,11 @@ pub(crate) fn chart_gameplay_system(
                 feedback.until = time.elapsed_secs() + 0.75;
             }
         }
-        let head_y = CHART_HIT_LINE_Y + (note.start - elapsed) * CHART_NOTE_SPEED;
-        let height = (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, 360.0);
-        sprite.custom_size = Some(Vec2::new(108.0, height));
+        let head_y = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
+        let height =
+            (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, (note.top_y - head_y).max(8.0));
+        let width = sprite.custom_size.map_or(32.0, |size| size.x);
+        sprite.custom_size = Some(Vec2::new(width, height));
         transform.translation.y = head_y + height * 0.5;
     }
     for (_, mut note, _) in &mut percussion_notes {
@@ -1679,7 +2081,8 @@ pub(crate) fn chart_gameplay_system(
                 feedback.until = time.elapsed_secs() + 0.75;
             }
         }
-        transform.translation.y = CHART_HIT_LINE_Y + (note.start - elapsed) * CHART_NOTE_SPEED;
+        transform.translation.x = note.hit_x + (note.start - elapsed) * CHART_NOTE_SPEED;
+        transform.translation.y = note.lane_y;
         if note.missed {
             *color = TextColor(Color::srgb(1.0, 0.3, 0.3));
         }
@@ -1693,6 +2096,65 @@ pub(crate) fn chart_gameplay_system(
         } else {
             String::new()
         };
+    }
+}
+
+/// Keep future and expired targets out of neighboring highways and vocal strips. AI_CODE
+pub(crate) fn chart_note_visibility(
+    time: Res<Time>,
+    session: Res<ChartSession>,
+    mut visuals: Query<
+        (
+            &Transform,
+            &mut Visibility,
+            Option<&ChartNoteVisual>,
+            Option<&PercussionNoteVisual>,
+            Option<&VocalNoteVisual>,
+        ),
+        Or<(
+            With<ChartNoteVisual>,
+            With<PercussionNoteVisual>,
+            With<VocalNoteVisual>,
+        )>,
+    >,
+    parents: Query<(&Children, &Sprite), Or<(With<ChartNoteVisual>, With<PercussionNoteVisual>)>>,
+    mut labels: Query<
+        &mut Transform,
+        (
+            With<Text2d>,
+            Without<ChartNoteVisual>,
+            Without<PercussionNoteVisual>,
+            Without<VocalNoteVisual>,
+        ),
+    >,
+) {
+    let elapsed = time.elapsed_secs() - session.started_at;
+    for (transform, mut visibility, string, drum, vocal) in &mut visuals {
+        let visible = if let Some(note) = string {
+            let head = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
+            head <= note.top_y - 18.0 && head >= note.hit_line_y - 24.0
+        } else if let Some(note) = drum {
+            let head = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
+            head <= note.top_y - 18.0 && head >= note.hit_line_y - 24.0
+        } else if let Some(note) = vocal {
+            transform.translation.x <= -note.hit_x + 60.0
+                && transform.translation.x >= note.hit_x - 30.0
+        } else {
+            continue;
+        };
+        *visibility = if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    for (children, sprite) in &parents {
+        for child in children.iter() {
+            if let Ok(mut transform) = labels.get_mut(child) {
+                transform.translation.y =
+                    -sprite.custom_size.map_or(8.0, |size| size.y) / 2.0 + 14.0;
+            }
+        }
     }
 }
 
@@ -1830,3 +2292,158 @@ pub(crate) fn cleanup_chart_review(
         commands.entity(entity).despawn();
     }
 }
+
+// \/ AI_CODE \/
+/// One stable lane in a chart gameplay highway.
+///
+/// AI_CODE
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HighwayLane {
+    pub(crate) index: usize,
+    pub(crate) label: String,
+    pub(crate) color: Color,
+}
+
+/// A presentation model built entirely from a compiled track binding.
+///
+/// AI_CODE
+#[derive(Clone, Debug)]
+pub(crate) struct HighwayModel {
+    pub(crate) track_index: usize,
+    pub(crate) slot_index: usize,
+    pub(crate) track_name: String,
+    pub(crate) kind: InstrumentKind,
+    pub(crate) lane_count: usize,
+    pub(crate) lanes: Vec<HighwayLane>,
+    pub(crate) center_x: f32,
+    pub(crate) center_y: f32,
+    pub(crate) hit_line_y: f32,
+    pub(crate) lane_width: f32,
+    pub(crate) top_y: f32,
+}
+
+impl HighwayModel {
+    /// Return the horizontal position for a stable lane index.
+    ///
+    /// AI_CODE
+    pub(crate) fn lane_x(&self, lane: usize) -> f32 {
+        if self.lane_count <= 1 {
+            return self.center_x;
+        }
+        let lane = lane.min(self.lane_count - 1) as f32;
+        let left = self.center_x - (self.lane_count as f32 - 1.0) * self.lane_width * 0.5;
+        left + lane * self.lane_width
+    }
+}
+
+/// Build one active highway per bound, non-vocal runtime track.
+///
+/// AI_CODE
+pub(crate) fn build_chart_highways(
+    performance: &Performance,
+    viewport_width: f32,
+) -> Vec<HighwayModel> {
+    let Some(report) = performance.binding_report.as_ref() else {
+        return Vec::new();
+    };
+
+    let active_tracks = performance
+        .tracks
+        .iter()
+        .filter(|track| track.kind != InstrumentKind::Voice && !track.events.is_empty())
+        .filter_map(|track| {
+            let binding = report
+                .bindings
+                .iter()
+                .find(|binding| binding.track_index == track.track_index)?;
+            Some((track, binding))
+        })
+        .collect::<Vec<_>>();
+
+    if active_tracks.is_empty() {
+        return Vec::new();
+    }
+
+    let parts = active_tracks
+        .iter()
+        .map(|(track, binding)| {
+            let lanes = match track.kind {
+                InstrumentKind::Strings => binding
+                    .runtime_tuning
+                    .as_ref()
+                    .map_or(1, |tuning| tuning.strings.len()),
+                InstrumentKind::Percussion => {
+                    binding.runtime_kit.as_ref().map_or(1, |kit| kit.lanes)
+                }
+                InstrumentKind::Voice => 1,
+            };
+            (track.track_index, lanes)
+        })
+        .collect::<Vec<_>>();
+    let geometry = highway::layout(&parts, viewport_width);
+
+    active_tracks
+        .into_iter()
+        .zip(geometry)
+        .map(|((track, binding), geometry)| {
+            let lane_count = geometry.lanes;
+            let lanes = match track.kind {
+                InstrumentKind::Strings => (0..lane_count)
+                    .map(|lane| {
+                        let label = binding
+                            .runtime_tuning
+                            .as_ref()
+                            .and_then(|tuning| tuning.strings.get(lane).cloned())
+                            .unwrap_or_else(|| format!("S{}", lane + 1));
+                        HighwayLane {
+                            index: lane,
+                            label,
+                            color: lane_color(lane),
+                        }
+                    })
+                    .collect(),
+                InstrumentKind::Percussion => {
+                    let labels = binding.runtime_kit.as_ref().map_or_else(Vec::new, |kit| {
+                        (0..lane_count)
+                            .map(|lane| {
+                                kit.pieces
+                                    .iter()
+                                    .find(|piece| piece.lane == Some(lane))
+                                    .map_or_else(
+                                        || format!("LANE {}", lane + 1),
+                                        |piece| piece.name.clone(),
+                                    )
+                            })
+                            .collect()
+                    });
+                    (0..lane_count)
+                        .map(|lane| HighwayLane {
+                            index: lane,
+                            label: labels
+                                .get(lane)
+                                .cloned()
+                                .unwrap_or_else(|| format!("LANE {}", lane + 1)),
+                            color: lane_color(lane).with_alpha(0.9),
+                        })
+                        .collect()
+                }
+                InstrumentKind::Voice => Vec::new(),
+            };
+
+            HighwayModel {
+                track_index: track.track_index,
+                slot_index: binding.slot_index,
+                track_name: track.name.clone(),
+                kind: track.kind,
+                lane_count,
+                lanes,
+                center_x: geometry.center,
+                center_y: (geometry.hit_y + geometry.top_y) / 2.0,
+                hit_line_y: geometry.hit_y,
+                lane_width: geometry.lane_width(),
+                top_y: geometry.top_y,
+            }
+        })
+        .collect()
+}
+// /\ AI_CODE /\

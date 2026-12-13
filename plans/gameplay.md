@@ -3,7 +3,7 @@
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 
-**Progress: Parts 1, 2, 3, 4, 4.1, and 4.2 complete.** The compiler lives in `src/performance/mod.rs`;
+**Progress: All parts complete for prototype gameplay, including Part 7.** The compiler lives in `src/performance/mod.rs`;
 the authored chart remains unchanged.
 
 ### 1. Runtime model — Complete
@@ -176,7 +176,7 @@ timing window. Required targets contribute to scoring; optional targets remain p
 without affecting required-hit totals. Rests remain gaps, ties remain sustained events, and
 slurred targets can be matched through a continuing pitch event rather than requiring a new
 attack. Runtime hints and lyric syllable/melisma/breath metadata are shown as player guidance.
-The existing fixed string/percussion layout remains; dynamic multi-part highways are Part 7.
+Dynamic multi-part highways are implemented in Part 7.
 
 ### 6. Tests
 
@@ -197,24 +197,53 @@ The existing fixed string/percussion layout remains; dynamic multi-part highways
   voice, including configured MIDI kit triggers; test slur continuation and vocal phrase
   syllable metadata.
 
-### 7. Dynamic instrument highway model
+### 7. Dynamic instrument highway model — Complete
 
-- Build the gameplay presentation from the compiled runtime instrument bindings rather than
+- [x] Build the gameplay presentation from the compiled runtime instrument bindings rather than
   hardcoding one string highway plus a side-mounted drum strip.
-- Create one highway model per active non-vocal instrument track or runtime player part.
+- [x] Create one highway model per active non-vocal instrument track or runtime player part.
   The number of highways is dynamic and must support one instrument, multiple string parts,
   multiple percussion parts, and mixed string/percussion sessions.
-- Give every highway the same construction pipeline: runtime targets determine lane count,
+- [x] Give every highway the same construction pipeline: runtime targets determine lane count,
   lane semantics, colors, labels, hit line, note shapes, sustain treatment, input feedback,
   and source-track identity. Instrument-specific differences should be data supplied to the
   shared builder, not separate layout implementations.
-- Derive the required lane count from the bound runtime part. Examples include one lane per
+- [x] Derive the required lane count from the bound runtime part. Examples include one lane per
   playable string, kit lanes plus lane-spanning kick pieces, and future controller-specific
   lane layouts. Do not assume five string lanes or four drum lanes globally.
-- Define a layout policy for multiple highways: available screen width, minimum lane width,
+- [x] Define a layout policy for multiple highways: available screen width, minimum lane width,
   stacking or tiling, focus/player emphasis, and a readable fallback when too many parts are
   active. Preserve stable lane geometry so notes and labels never resize during play.
-- Keep highway identity linked to the runtime binding and source score track so feedback can
+- [x] Keep highway identity linked to the runtime binding and source score track so feedback can
   identify the instrument, tuning/kit conversion, and originating chart event.
-- Add runtime tests for one, many, mixed, and zero active instrument bindings, including lane
+- [x] Add runtime tests for one, many, mixed, and zero active instrument bindings, including lane
   counts that differ from the default guitar/bass/drum layouts.
+
+The prototype supports three active string parts, one active drum part, and two active vocal
+parts. Multi-part songs open a Players menu for explicit slot assignments, with `Not playing`
+available for any unwanted part. Only selected parts require bindings; at least one must be
+selected. Incompatible, duplicate, or unsupported active assignments block play. Inactive
+tracks are excluded from runtime targets, highways, vocal strips, tuning checks, and scoring.
+Original score track indices and source references remain intact, and player limits apply
+only to the active lineup. Assignments remain in effect through tuning conversion and physical
+preset confirmation. Freak On A Leash can therefore be played with only its Bass part selected.
+
+Every bound physical string instrument then passes an open-string check in its configured
+runtime tuning: each string must stay within 15 cents for 0.6 seconds, with fresh detector
+events from the correct input. Debug keyboard parts are explicitly exempt. Only after all
+strings pass does the five-second count-in start. This verifies physical tuning separately
+from software pitch conversion and does not attempt to retune hardware.
+
+Strings and drums use one shared lane builder with colored receptors and downward-scrolling
+targets. String targets always include fret numbers; kit-spanning pieces use full-width bars.
+Lane widths are proportional to each part's runtime string/kit count; a 36-pixel target
+minimum selects a two-row fallback for crowded lineups. Geometry is fixed at song entry.
+Targets are clipped to their part's play area. Vocalists receive separate horizontal pitch,
+duration, and lyric strips above the instrument highways. Runtime source references remain
+in the retained performance, and each highway is identified by source track and bound slot.
+
+Tests exercise empty/solo/crowded geometry, runtime lane counts, full six-player scene
+construction and motion, input routing, invalid active rosters, stable physical tuning evidence,
+and the actual Freak On A Leash bass-only scene with inactive tracks excluded from scoring.
+Physical-device accuracy and the visual feel remain manual hardware playtesting concerns;
+this completes the prototype, not a production-ready scoring or presentation system.

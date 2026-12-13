@@ -15,8 +15,12 @@ pub(crate) enum AppState {
     Recorder,
     // /\ AI_CODE /\
     Songs,
+    /// Resolve ambiguous chart-part input assignments before tuning. AI_CODE
+    ChartPlayerSetup,
     // \/ AI_CODE \/
     ChartTuningSetup,
+    /// Verify the bound physical instruments before starting the song clock. AI_CODE
+    ChartTuningCheck,
     // /\ AI_CODE /\
     ChartCountdown,
     ChartGameplay,

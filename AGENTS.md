@@ -14,6 +14,9 @@
 - `src/screens/setup/mod.rs`: device selection, calibration, tuner, and latency screens.
 - `src/screens/navigation.rs`: instrument-driven navigation, latency tap routing, and shared mouse hover/click interaction for text menus.
 - `src/screens/songs/mod.rs`: song menu, chart countdown/gameplay/review systems and chart-owned UI state.
+- `src/screens/songs/binding.rs`: explicit pre-play chart-part/player input assignment.
+- `src/screens/songs/tuning.rs`: physical open-string verification before the count-in.
+- `src/screens/songs/highway.rs`: shared binding-driven highway geometry and lane construction.
 - `src/screens/home.rs`: Home screen systems and components.
 - `src/screens/live/mod.rs`: live-session rendering, event consumption, diagnostics, note motion, and scoring.
 - `src/screens/editor/mod.rs`: in-app chart editor (chart browse/create/load, track list add/remove/rename/reorder, tuning/kit cycling, save).

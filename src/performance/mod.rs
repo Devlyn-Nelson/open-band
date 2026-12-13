@@ -914,6 +914,18 @@ pub(crate) fn compile_performance_with_tuning_conversion(
     overrides: &[TrackBindingOverride],
     conversion_options: TuningConversionOptions,
 ) -> Result<Performance, Vec<String>> {
+    compile_performance_for_tracks(chart, options, slots, overrides, conversion_options, None)
+}
+
+/// Compile only selected player parts while preserving original score indices and timing. AI_CODE
+pub(crate) fn compile_performance_for_tracks(
+    chart: &Chart,
+    options: PerformanceOptions,
+    slots: &[InstrumentSlot],
+    overrides: &[TrackBindingOverride],
+    conversion_options: TuningConversionOptions,
+    selected_tracks: Option<&[usize]>,
+) -> Result<Performance, Vec<String>> {
     if !(-127..=127).contains(&options.transposition_semitones) {
         return Err(vec![
             "performance transposition must be between -127 and 127 semitones".into(),
@@ -924,7 +936,37 @@ pub(crate) fn compile_performance_with_tuning_conversion(
         transposition_semitones: 0,
     };
     let mut performance = compile_performance_with_options(chart, score_options)?;
-    let binding_report = bind_score_tracks(chart, slots, overrides);
+    let mut binding_report = bind_score_tracks(chart, slots, overrides);
+    if let Some(selected) = selected_tracks {
+        if selected.iter().any(|index| *index >= chart.tracks.len()) {
+            return Err(vec![
+                "Selected gameplay part does not exist in the score".into(),
+            ]);
+        }
+        binding_report
+            .bindings
+            .retain(|binding| selected.contains(&binding.track_index));
+        binding_report
+            .issues
+            .retain(|issue| selected.contains(&issue.track_index));
+        binding_report.track_count = selected
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        performance
+            .tracks
+            .retain(|track| selected.contains(&track.track_index));
+        performance
+            .phrase_spans
+            .retain(|phrase| selected.contains(&phrase.track_index));
+        performance.warnings.retain(|warning| {
+            warning
+                .source
+                .as_ref()
+                .is_none_or(|source| selected.contains(&source.track_index))
+        });
+    }
     let (recommended_shift, recommended_count) =
         recommend_global_transposition(chart, &performance, &binding_report.bindings);
     let global_transposition = conversion_options

@@ -123,7 +123,39 @@ Tuner readings remain fixed-height and use `--` placeholders until a pitch is de
 
 The Home screen has four options: `Live Session`, `Songs`, `Editor`, and `Set Up`. Choose with `Up` / `Down` or `1`-`4`, then press `Enter`.
 
-Songs opens the chart browser. Select a chart with `Up` / `Down` and press `Enter`; a five-second count-in starts the chart-driven string highway. Press `Esc` to return to the Songs menu.
+Songs opens the chart browser. Select a chart with `Up` / `Down` and press `Enter`.
+The prototype supports up to three string instruments, one MIDI drum kit, and two
+microphone vocalists. Configure their devices in Input Setup first.
+
+Multi-part songs open the Players screen for explicit
+assignments: `Up` / `Down` selects a part, `Left` / `Right` cycles its input, and
+`Enter` confirms. Leave unwanted parts set to `Not playing`; only selected parts
+need compatible inputs. At least one part must be selected, and an input cannot be
+shared by two active parts. Inactive tracks do not create highways or vocal strips,
+enter tuning checks, or contribute to scoring. The player limits apply to selected
+parts, not the total number of tracks in the chart.
+
+For bass-only play of Freak On A Leash, assign the Bass part to your bass input and
+leave Guitar, Drums, and other parts set to `Not playing`. After the bass tuning
+check and count-in, gameplay shows only the bass highway. Single-part songs with a
+unique input assignment can still skip the Players screen.
+
+The optional software conversion menu still appears for incompatible score/runtime
+tunings. After that choice, every bound physical string instrument must pass an
+open-string tuning check in its configured tuning. Play each displayed string in
+order, one at a time, holding its pitch within 15 cents for at least 0.6 seconds.
+The check identifies the input, string, target note, and measured cents. Debug
+keyboard instruments are software-only and skip physical tuning verification.
+All checks must pass before the five-second count-in begins; `Esc` returns to Songs.
+
+Gameplay uses colored downward-scrolling string and drum highways with bottom hit
+receptors, similar to Guitar Hero's general layout. Every string target shows its
+fret number, including open-string `0`; lanes use the bound instrument's actual
+string count. Drum lanes use the bound kit, with full-width kick bars. Two separate
+horizontal vocal strips show pitch targets, duration bars, and lyric prompts. Parts
+share available screen width; crowded lineups use two highway rows with fixed lane
+geometry for the song. Hits, misses, sustain results, and the review use compiled
+runtime targets and their selected input slots, not track display names.
 
 Set Up contains the following options:
 

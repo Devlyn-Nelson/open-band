@@ -167,6 +167,12 @@ pub(crate) fn run() {
         .add_systems(Update, song_menu_input.run_if(in_state(AppState::Songs)))
         .add_systems(Update, song_menu_display.run_if(in_state(AppState::Songs)))
         .add_systems(OnExit(AppState::Songs), cleanup_song_menu)
+        .add_systems(OnEnter(AppState::ChartPlayerSetup), setup_chart_players)
+        .add_systems(
+            Update,
+            chart_players_system.run_if(in_state(AppState::ChartPlayerSetup)),
+        )
+        .add_systems(OnExit(AppState::ChartPlayerSetup), cleanup_chart_entities)
         // \/ AI_CODE \/
         .add_systems(
             OnEnter(AppState::ChartTuningSetup),
@@ -187,6 +193,15 @@ pub(crate) fn run() {
         // /\ AI_CODE /\
         .add_systems(OnEnter(AppState::ChartCountdown), setup_chart_countdown)
         .add_systems(
+            OnEnter(AppState::ChartTuningCheck),
+            setup_chart_tuning_check,
+        )
+        .add_systems(
+            Update,
+            chart_tuning_check_system.run_if(in_state(AppState::ChartTuningCheck)),
+        )
+        .add_systems(OnExit(AppState::ChartTuningCheck), cleanup_chart_entities)
+        .add_systems(
             Update,
             chart_countdown_system.run_if(in_state(AppState::ChartCountdown)),
         )
@@ -199,6 +214,14 @@ pub(crate) fn run() {
                 chart_menu_input,
                 percussion_note_motion,
             )
+                .chain()
+                .run_if(in_state(AppState::ChartGameplay)),
+        )
+        .add_systems(
+            Update,
+            chart_note_visibility
+                .after(chart_gameplay_system)
+                .after(percussion_note_motion)
                 .run_if(in_state(AppState::ChartGameplay)),
         )
         .add_systems(OnExit(AppState::ChartGameplay), cleanup_chart_entities)
