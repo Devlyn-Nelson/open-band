@@ -107,13 +107,10 @@ pub(crate) struct ChartEntity;
 #[derive(Component)]
 pub(crate) struct ChartCountdownText;
 
-/// AI_CODE
+/// Renderer-independent state for a playable string target. AI_CODE
 #[derive(Component)]
-pub(crate) struct ChartNoteVisual {
+pub(crate) struct ChartNoteTarget {
     pub(crate) slot_index: usize,
-    pub(crate) lane_x: f32,
-    pub(crate) hit_line_y: f32,
-    pub(crate) top_y: f32,
     pub(crate) start: f32,
     pub(crate) duration: f32,
     pub(crate) pitch_hz: f32,
@@ -124,13 +121,10 @@ pub(crate) struct ChartNoteVisual {
     pub(crate) sustain_observed: f32,
 }
 
-/// AI_CODE
+/// Renderer-independent state for a playable percussion target. AI_CODE
 #[derive(Component)]
-pub(crate) struct PercussionNoteVisual {
+pub(crate) struct PercussionNoteTarget {
     pub(crate) slot_index: usize,
-    pub(crate) lane_x: f32,
-    pub(crate) hit_line_y: f32,
-    pub(crate) top_y: f32,
     pub(crate) trigger_note: Option<u8>,
     pub(crate) start: f32,
     pub(crate) duration: f32,
@@ -139,12 +133,10 @@ pub(crate) struct PercussionNoteVisual {
     pub(crate) missed: bool,
 }
 
-/// AI_CODE
+/// Renderer-independent state for a playable vocal target. AI_CODE
 #[derive(Component)]
-pub(crate) struct VocalNoteVisual {
+pub(crate) struct VocalNoteTarget {
     pub(crate) slot_index: usize,
-    pub(crate) lane_y: f32,
-    pub(crate) hit_x: f32,
     pub(crate) start: f32,
     pub(crate) duration: f32,
     pub(crate) pitch_hz: f32,
@@ -154,6 +146,27 @@ pub(crate) struct VocalNoteVisual {
     pub(crate) missed: bool,
     pub(crate) sustain_observed: f32,
 }
+
+// \/ AI_CODE \/
+/// Source event retained on each gameplay target for presentation and diagnostics. AI_CODE
+#[allow(dead_code)]
+#[derive(Component)]
+struct ChartTargetSource(SourceRef);
+
+/// Screen-space bounds for the current 2D string and percussion presentation. AI_CODE
+#[derive(Component)]
+pub(crate) struct HighwayNote2d {
+    hit_line_y: f32,
+    top_y: f32,
+}
+
+/// Screen-space position for the current 2D vocal presentation. AI_CODE
+#[derive(Component)]
+pub(crate) struct VocalNote2d {
+    lane_y: f32,
+    hit_x: f32,
+}
+// /\ AI_CODE /\
 
 #[derive(Component)]
 pub(crate) struct ChartFeedbackText;
@@ -1008,24 +1021,55 @@ mod tests {
             Update,
             (
                 chart_gameplay_system,
-                percussion_note_motion,
+                chart_note_motion,
+                chart_feedback_display,
                 chart_note_visibility,
             )
                 .chain(),
         );
         app.update();
-        let mut vocals = app.world_mut().query::<&VocalNoteVisual>();
+        let mut vocals = app.world_mut().query::<&VocalNoteTarget>();
         let vocal_slots = vocals
             .iter(app.world())
             .map(|note| note.slot_index)
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(vocal_slots.len(), 2);
-        let mut strings = app.world_mut().query::<&ChartNoteVisual>();
+        let mut strings = app.world_mut().query::<&ChartNoteTarget>();
         let string_slots = strings
             .iter(app.world())
             .map(|note| note.slot_index)
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(string_slots.len(), 3);
+
+        let mut query = app
+            .world_mut()
+            .query_filtered::<Entity, With<ChartNoteTarget>>();
+        let entity = query.iter(app.world()).next().unwrap();
+        app.world_mut()
+            .get_mut::<ChartNoteTarget>(entity)
+            .unwrap()
+            .matched = true;
+        {
+            let mut feedback = app.world_mut().resource_mut::<ChartFeedback>();
+            feedback.message = "HIT".into();
+            feedback.until = 1.0;
+        }
+        app.update();
+        let sprite = app.world().get::<Sprite>(entity).unwrap();
+        assert_eq!(sprite.color, Color::srgb(0.3, 1.0, 0.45));
+        let note = app.world().get::<ChartNoteTarget>(entity).unwrap();
+        let layout = app.world().get::<HighwayNote2d>(entity).unwrap();
+        let head = layout.hit_line_y + note.start * CHART_NOTE_SPEED;
+        let height =
+            (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, (layout.top_y - head).max(8.0));
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation.y,
+            head + height / 2.0
+        );
+        let mut feedback_text = app
+            .world_mut()
+            .query_filtered::<&Text2d, With<ChartFeedbackText>>();
+        assert_eq!(feedback_text.single(app.world()).unwrap().0, "HIT");
     }
 
     /// The actual multi-part song plays with one bass highway and no inactive score targets. AI_CODE
@@ -1093,11 +1137,11 @@ mod tests {
         });
         app.add_systems(Startup, setup_chart_gameplay);
         app.update();
-        let mut notes = app.world_mut().query::<&ChartNoteVisual>();
+        let mut notes = app.world_mut().query::<&ChartNoteTarget>();
         assert_eq!(notes.iter(app.world()).count(), total_notes);
-        let mut drums = app.world_mut().query::<&PercussionNoteVisual>();
+        let mut drums = app.world_mut().query::<&PercussionNoteTarget>();
         assert_eq!(drums.iter(app.world()).count(), 0);
-        let mut vocals = app.world_mut().query::<&VocalNoteVisual>();
+        let mut vocals = app.world_mut().query::<&VocalNoteTarget>();
         assert_eq!(vocals.iter(app.world()).count(), 0);
     }
 
@@ -1246,9 +1290,9 @@ mod tests {
         assert_eq!(midi_trigger_note(Some(&kit), "kick"), None);
     }
 
-    /// String and percussion note visuals have disjoint mutable sprite queries. AI_CODE
+    /// Gameplay initializes without any presentation entities. AI_CODE
     #[test]
-    fn chart_gameplay_system_initializes_with_both_visual_queries() {
+    fn chart_gameplay_system_initializes_without_visuals() {
         let mut app = App::new();
         app.insert_resource(Time::<()>::default());
         app.insert_resource(ChartSession {
@@ -1264,6 +1308,218 @@ mod tests {
         app.add_systems(Update, chart_gameplay_system);
 
         app.update();
+    }
+
+    /// Hidden targets without renderer components still match and score sustains. AI_CODE
+    #[test]
+    fn gameplay_scores_hidden_string_without_render_components() {
+        let chart = tuning_test_chart();
+        let performance = compile_chart_session_performance(
+            &chart,
+            &[string_slot(&["E1", "A1", "D2", "G2"])],
+            &TuningSetupChoice::KeepCurrent,
+        )
+        .unwrap();
+        let source = performance.tracks[0].events[0].source.clone();
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(ChartSession {
+            chart,
+            started_at: 0.0,
+            tuning_choice: TuningSetupChoice::KeepCurrent,
+            runtime_performance: Ok(performance),
+        });
+        app.insert_resource(InstrumentStream::test_stub());
+        app.insert_resource(ChartStats::default());
+        app.insert_resource(ChartFeedback::default());
+        app.insert_resource(NextState::<AppState>::default());
+        app.add_systems(Startup, setup_chart_gameplay);
+        app.add_systems(
+            Update,
+            (
+                chart_gameplay_system,
+                chart_note_motion,
+                chart_note_visibility,
+            )
+                .chain(),
+        );
+        app.update();
+
+        let mut query = app
+            .world_mut()
+            .query_filtered::<Entity, With<ChartNoteTarget>>();
+        let entity = query.single(app.world()).unwrap();
+        assert_eq!(
+            app.world().get::<ChartTargetSource>(entity).unwrap().0,
+            source
+        );
+        let target = app.world().get::<ChartNoteTarget>(entity).unwrap();
+        let pitch = target.pitch_hz;
+        let duration = target.duration;
+        assert!(duration > 0.0);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(100));
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(entity),
+            Some(&Visibility::Hidden)
+        );
+        app.world_mut().entity_mut(entity).remove::<Sprite>();
+        app.world_mut().entity_mut(entity).remove::<Transform>();
+
+        let send = |app: &App, slot, phase, duration_secs| {
+            app.world()
+                .resource::<InstrumentStream>()
+                .sender
+                .send(InstrumentEvent {
+                    instrument: Instrument {
+                        slot,
+                        kind: InstrumentKind::Strings,
+                        strings: 4,
+                    },
+                    strength: 1.0,
+                    note: NoteData::Pitch(pitch),
+                    noise_floor: 0.0,
+                    phase,
+                    duration_secs,
+                })
+                .unwrap();
+        };
+        send(&app, 1, NotePhase::Start, 0.0);
+        app.update();
+        assert!(!app.world().get::<ChartNoteTarget>(entity).unwrap().matched);
+        assert_eq!(
+            app.world().resource::<ChartFeedback>().message,
+            "WRONG NOTE"
+        );
+
+        send(&app, 0, NotePhase::Start, 0.0);
+        app.update();
+        assert!(app.world().get::<ChartNoteTarget>(entity).unwrap().matched);
+        assert_eq!(app.world().resource::<ChartStats>().correct_hits, 1);
+        assert!(
+            app.world()
+                .resource::<ChartFeedback>()
+                .message
+                .starts_with("HIT")
+        );
+
+        send(&app, 0, NotePhase::End, duration);
+        app.update();
+        assert_eq!(app.world().resource::<ChartStats>().sustain_successful, 1);
+        assert!(app.world().get_entity(entity).is_err());
+    }
+
+    /// Optional drums and vocal slurs match without any visual components. AI_CODE
+    #[test]
+    fn gameplay_scores_unrendered_drum_and_vocal_targets() {
+        let chart = tuning_test_chart();
+        let performance = compile_chart_session_performance(
+            &chart,
+            &[string_slot(&["E1", "A1", "D2", "G2"])],
+            &TuningSetupChoice::KeepCurrent,
+        )
+        .unwrap();
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(ChartSession {
+            chart,
+            started_at: 0.0,
+            tuning_choice: TuningSetupChoice::KeepCurrent,
+            runtime_performance: Ok(performance),
+        });
+        app.insert_resource(InstrumentStream::test_stub());
+        app.insert_resource(ChartStats::default());
+        app.insert_resource(ChartFeedback::default());
+        app.insert_resource(NextState::<AppState>::default());
+        app.add_systems(Update, chart_gameplay_system);
+        let drum = app
+            .world_mut()
+            .spawn(PercussionNoteTarget {
+                slot_index: 1,
+                trigger_note: Some(38),
+                start: 0.0,
+                duration: 0.0,
+                required: false,
+                matched: false,
+                missed: false,
+            })
+            .id();
+        let vocal = app
+            .world_mut()
+            .spawn(VocalNoteTarget {
+                slot_index: 2,
+                start: 0.0,
+                duration: 0.5,
+                pitch_hz: 440.0,
+                required: true,
+                slurred_from_previous: true,
+                matched: false,
+                missed: false,
+                sustain_observed: 0.0,
+            })
+            .id();
+        let sender = &app.world().resource::<InstrumentStream>().sender;
+        for (kind, slot, phase, note, duration_secs) in [
+            (
+                InstrumentKind::Percussion,
+                1,
+                NotePhase::Start,
+                NoteData::Midi(38),
+                0.0,
+            ),
+            (
+                InstrumentKind::Voice,
+                2,
+                NotePhase::Sustain,
+                NoteData::Pitch(440.0),
+                0.4,
+            ),
+        ] {
+            sender
+                .send(InstrumentEvent {
+                    instrument: Instrument {
+                        slot,
+                        kind,
+                        strings: 0,
+                    },
+                    strength: 1.0,
+                    note,
+                    noise_floor: 0.0,
+                    phase,
+                    duration_secs,
+                })
+                .unwrap();
+        }
+        app.update();
+        assert!(
+            app.world()
+                .get::<PercussionNoteTarget>(drum)
+                .unwrap()
+                .matched
+        );
+        assert!(app.world().get::<VocalNoteTarget>(vocal).unwrap().matched);
+        assert_eq!(app.world().resource::<ChartStats>().correct_hits, 1);
+        assert_eq!(app.world().resource::<ChartFeedback>().message, "SLUR HIT");
+        app.world()
+            .resource::<InstrumentStream>()
+            .sender
+            .send(InstrumentEvent {
+                instrument: Instrument {
+                    slot: 2,
+                    kind: InstrumentKind::Voice,
+                    strings: 0,
+                },
+                strength: 0.0,
+                note: NoteData::Pitch(440.0),
+                noise_floor: 0.0,
+                phase: NotePhase::End,
+                duration_secs: 0.4,
+            })
+            .unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<ChartStats>().sustain_successful, 1);
     }
 
     /// Matching pitches do not interrupt song selection with the optional setup menu. AI_CODE
@@ -1548,6 +1804,23 @@ pub(crate) fn setup_chart_gameplay(
             let guidance = runtime_guidance_label(event);
             match &event.target {
                 RuntimeTarget::Strings(target) => {
+                    let entity = commands
+                        .spawn((
+                            ChartNoteTarget {
+                                slot_index,
+                                start: event.start_seconds,
+                                duration: event.duration_seconds,
+                                pitch_hz: target.frequency_hz,
+                                required: event.required,
+                                slurred_from_previous: event.slurred_from_previous,
+                                matched: false,
+                                missed: false,
+                                sustain_observed: 0.0,
+                            },
+                            ChartTargetSource(event.source.clone()),
+                            ChartEntity,
+                        ))
+                        .id();
                     let Some(highway) = highway else { continue };
                     let x = highway.lane_x(target.string);
                     let mut label = match CHART_NOTE_DISPLAY {
@@ -1561,7 +1834,8 @@ pub(crate) fn setup_chart_gameplay(
                         label.push_str(&format!("\n{guidance}"));
                     }
                     commands
-                        .spawn((
+                        .entity(entity)
+                        .insert((
                             Sprite {
                                 color: lane_color(target.string).with_alpha(if event.required {
                                     0.95
@@ -1572,21 +1846,10 @@ pub(crate) fn setup_chart_gameplay(
                                 ..default()
                             },
                             Transform::from_xyz(x, 300.0, 3.0),
-                            ChartNoteVisual {
-                                slot_index,
-                                lane_x: x,
+                            HighwayNote2d {
                                 hit_line_y: highway.hit_y,
                                 top_y: highway.top_y,
-                                start: event.start_seconds,
-                                duration: event.duration_seconds,
-                                pitch_hz: target.frequency_hz,
-                                required: event.required,
-                                slurred_from_previous: event.slurred_from_previous,
-                                matched: false,
-                                missed: false,
-                                sustain_observed: 0.0,
                             },
-                            ChartEntity,
                         ))
                         .with_children(|parent| {
                             parent.spawn((
@@ -1601,7 +1864,6 @@ pub(crate) fn setup_chart_gameplay(
                         });
                 }
                 RuntimeTarget::Percussion(target) => {
-                    let Some(highway) = highway else { continue };
                     let trigger_note = midi_trigger_note(runtime_kit, &target.piece);
                     if trigger_note.is_none() {
                         diagnostics.push(format!(
@@ -1609,6 +1871,22 @@ pub(crate) fn setup_chart_gameplay(
                             target.piece
                         ));
                     }
+                    let entity = commands
+                        .spawn((
+                            PercussionNoteTarget {
+                                slot_index,
+                                trigger_note,
+                                start: event.start_seconds,
+                                duration: event.duration_seconds,
+                                required: event.required,
+                                matched: false,
+                                missed: false,
+                            },
+                            ChartTargetSource(event.source.clone()),
+                            ChartEntity,
+                        ))
+                        .id();
+                    let Some(highway) = highway else { continue };
                     let spans_lanes = target.lane_span.is_some();
                     let lane_x = |lane: usize| highway.lane_x(lane);
                     let left_edge = highway.center - highway.width / 2.0;
@@ -1629,26 +1907,18 @@ pub(crate) fn setup_chart_gameplay(
                         format!("{}\n{guidance}", target.piece)
                     };
                     commands
-                        .spawn((
+                        .entity(entity)
+                        .insert((
                             Sprite {
                                 color: color.with_alpha(if event.required { 0.95 } else { 0.45 }),
                                 custom_size: Some(Vec2::new(width, 8.0)),
                                 ..default()
                             },
                             Transform::from_xyz(x, 300.0, 3.0),
-                            PercussionNoteVisual {
-                                slot_index,
-                                lane_x: x,
+                            HighwayNote2d {
                                 hit_line_y: highway.hit_y,
                                 top_y: highway.top_y,
-                                trigger_note,
-                                start: event.start_seconds,
-                                duration: event.duration_seconds,
-                                required: event.required,
-                                matched: false,
-                                missed: false,
                             },
-                            ChartEntity,
                         ))
                         .with_children(|parent| {
                             parent.spawn((
@@ -1663,6 +1933,23 @@ pub(crate) fn setup_chart_gameplay(
                         });
                 }
                 RuntimeTarget::Voice(target) => {
+                    let entity = commands
+                        .spawn((
+                            VocalNoteTarget {
+                                slot_index,
+                                start: event.start_seconds,
+                                duration: event.duration_seconds,
+                                pitch_hz: target.frequency_hz,
+                                required: event.required,
+                                slurred_from_previous: event.slurred_from_previous,
+                                matched: false,
+                                missed: false,
+                                sustain_observed: 0.0,
+                            },
+                            ChartTargetSource(event.source.clone()),
+                            ChartEntity,
+                        ))
+                        .id();
                     let syllable = target
                         .syllable
                         .map(|kind| format!("{kind:?}: "))
@@ -1682,7 +1969,8 @@ pub(crate) fn setup_chart_gameplay(
                         label.push_str(&format!("\n{guidance}"));
                     }
                     commands
-                        .spawn((
+                        .entity(entity)
+                        .insert((
                             Text2d::new(label),
                             TextFont {
                                 font_size: FontSize::Px(18.0),
@@ -1690,21 +1978,11 @@ pub(crate) fn setup_chart_gameplay(
                             },
                             TextColor(Color::srgb(0.75, 0.8, 1.0)),
                             Transform::from_xyz(0.0, vocal_y, 3.0),
-                            VocalNoteVisual {
-                                slot_index,
+                            VocalNote2d {
                                 lane_y: vocal_y
                                     + ((target.midi as f32 - vocal_min) / vocal_range - 0.5) * 24.0,
                                 hit_x: -width / 2.0 + 100.0,
-                                start: event.start_seconds,
-                                duration: event.duration_seconds,
-                                pitch_hz: target.frequency_hz,
-                                required: event.required,
-                                slurred_from_previous: event.slurred_from_previous,
-                                matched: false,
-                                missed: false,
-                                sustain_observed: 0.0,
                             },
-                            ChartEntity,
                         ))
                         .with_children(|parent| {
                             parent.spawn((
@@ -1773,24 +2051,57 @@ fn percussion_symbol_color(symbol: Option<&str>) -> Color {
     }
 }
 
-/// AI_CODE
-pub(crate) fn percussion_note_motion(
+// \/ AI_CODE \/
+/// Update the current 2D note positions and colors from gameplay target state. AI_CODE
+pub(crate) fn chart_note_motion(
     time: Res<Time>,
     session: Res<ChartSession>,
-    mut notes: Query<(&PercussionNoteVisual, &mut Transform, &mut Sprite)>,
+    mut notes: Query<
+        (
+            &mut Transform,
+            Option<&mut Sprite>,
+            Option<&mut TextColor>,
+            Option<&HighwayNote2d>,
+            Option<&VocalNote2d>,
+            Option<&ChartNoteTarget>,
+            Option<&PercussionNoteTarget>,
+            Option<&VocalNoteTarget>,
+        ),
+        Or<(With<HighwayNote2d>, With<VocalNote2d>)>,
+    >,
 ) {
     let elapsed = time.elapsed_secs() - session.started_at;
-    for (note, mut transform, mut sprite) in &mut notes {
-        let head_y = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
-        let height =
-            (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, (note.top_y - head_y).max(8.0));
-        let width = sprite.custom_size.map_or(60.0, |size| size.x);
-        sprite.custom_size = Some(Vec2::new(width, height));
-        transform.translation.y = head_y + height * 0.5;
+    for (mut transform, sprite, color, highway, vocal_layout, string, drum, vocal) in &mut notes {
+        if let (Some(layout), Some(mut sprite)) = (highway, sprite) {
+            let target = string
+                .map(|note| (note.start, note.duration, note.matched, 32.0))
+                .or_else(|| drum.map(|note| (note.start, note.duration, note.matched, 60.0)));
+            if let Some((start, duration, matched, default_width)) = target {
+                let head_y = layout.hit_line_y + (start - elapsed) * CHART_NOTE_SPEED;
+                let height = (8.0 + duration * CHART_NOTE_SPEED)
+                    .clamp(8.0, (layout.top_y - head_y).max(8.0));
+                let width = sprite.custom_size.map_or(default_width, |size| size.x);
+                sprite.custom_size = Some(Vec2::new(width, height));
+                transform.translation.y = head_y + height * 0.5;
+                if matched {
+                    sprite.color = Color::srgb(0.3, 1.0, 0.45);
+                }
+            }
+        }
+        if let (Some(layout), Some(note), Some(mut color)) = (vocal_layout, vocal, color) {
+            transform.translation.x = layout.hit_x + (note.start - elapsed) * CHART_NOTE_SPEED;
+            transform.translation.y = layout.lane_y;
+            if note.missed {
+                *color = TextColor(Color::srgb(1.0, 0.3, 0.3));
+            } else if note.matched {
+                *color = TextColor(Color::srgb(0.3, 1.0, 0.45));
+            }
+        }
     }
 }
+// /\ AI_CODE /\
 
-/// AI_CODE
+/// Match inputs and update gameplay state without requiring render components. AI_CODE
 pub(crate) fn chart_gameplay_system(
     mut commands: Commands,
     time: Res<Time>,
@@ -1799,19 +2110,9 @@ pub(crate) fn chart_gameplay_system(
     mut stats: ResMut<ChartStats>,
     mut feedback: ResMut<ChartFeedback>,
     mut next_state: ResMut<NextState<AppState>>,
-    mut feedback_text: Query<&mut Text2d, With<ChartFeedbackText>>,
-    mut notes: Query<
-        (Entity, &mut ChartNoteVisual, &mut Transform, &mut Sprite),
-        (Without<PercussionNoteVisual>, Without<VocalNoteVisual>),
-    >,
-    mut percussion_notes: Query<
-        (Entity, &mut PercussionNoteVisual, &mut Sprite),
-        (Without<ChartNoteVisual>, Without<VocalNoteVisual>),
-    >,
-    mut vocal_notes: Query<
-        (Entity, &mut VocalNoteVisual, &mut Transform, &mut TextColor),
-        (Without<ChartNoteVisual>, Without<PercussionNoteVisual>),
-    >,
+    mut notes: Query<(Entity, &mut ChartNoteTarget)>,
+    mut percussion_notes: Query<(Entity, &mut PercussionNoteTarget)>,
+    mut vocal_notes: Query<(Entity, &mut VocalNoteTarget)>,
 ) {
     let elapsed = time.elapsed_secs() - session.started_at;
     let Some(performance) = session.runtime_performance.as_ref().ok() else {
@@ -1835,7 +2136,7 @@ pub(crate) fn chart_gameplay_system(
             NotePhase::Start => match kind {
                 InstrumentKind::Strings => {
                     let mut best_match = None;
-                    for (entity, note, _, _) in &mut notes {
+                    for (entity, note) in &mut notes {
                         if note.slot_index == slot_index
                             && !note.matched
                             && (note.start - elapsed).abs() <= 0.25
@@ -1846,10 +2147,9 @@ pub(crate) fn chart_gameplay_system(
                         }
                     }
                     if let Some(entity) = best_match {
-                        if let Ok((_, mut note, _, mut sprite)) = notes.get_mut(entity) {
+                        if let Ok((_, mut note)) = notes.get_mut(entity) {
                             note.matched = true;
                             note.sustain_observed = duration;
-                            sprite.color = Color::srgb(0.3, 1.0, 0.45);
                             if note.required {
                                 stats.correct_hits += 1;
                                 stats
@@ -1870,17 +2170,16 @@ pub(crate) fn chart_gameplay_system(
                 InstrumentKind::Percussion => {
                     let best_match = percussion_notes
                         .iter_mut()
-                        .find(|(_, note, _)| {
+                        .find(|(_, note)| {
                             note.slot_index == slot_index
                                 && note.trigger_note == Some(midi_note)
                                 && !note.matched
                                 && (note.start - elapsed).abs() <= 0.25
                         })
-                        .map(|(entity, _, _)| entity);
+                        .map(|(entity, _)| entity);
                     if let Some(entity) = best_match {
-                        if let Ok((_, mut note, mut sprite)) = percussion_notes.get_mut(entity) {
+                        if let Ok((_, mut note)) = percussion_notes.get_mut(entity) {
                             note.matched = true;
-                            sprite.color = Color::srgb(0.3, 1.0, 0.45);
                             if note.required {
                                 stats.correct_hits += 1;
                                 stats
@@ -1900,7 +2199,7 @@ pub(crate) fn chart_gameplay_system(
                 }
                 InstrumentKind::Voice => {
                     let mut best_match = None;
-                    for (entity, note, _, _) in &mut vocal_notes {
+                    for (entity, note) in &mut vocal_notes {
                         if note.slot_index == slot_index
                             && !note.matched
                             && (note.start - elapsed).abs() <= 0.25
@@ -1911,10 +2210,9 @@ pub(crate) fn chart_gameplay_system(
                         }
                     }
                     if let Some(entity) = best_match {
-                        if let Ok((_, mut note, _, mut color)) = vocal_notes.get_mut(entity) {
+                        if let Ok((_, mut note)) = vocal_notes.get_mut(entity) {
                             note.matched = true;
                             note.sustain_observed = duration;
-                            *color = TextColor(Color::srgb(0.3, 1.0, 0.45));
                             if note.required {
                                 stats.correct_hits += 1;
                                 stats
@@ -1938,7 +2236,7 @@ pub(crate) fn chart_gameplay_system(
             NotePhase::Sustain => match kind {
                 InstrumentKind::Strings => {
                     let mut slur_hit = None;
-                    for (entity, mut note, _, mut sprite) in &mut notes {
+                    for (entity, mut note) in &mut notes {
                         if note.slot_index == slot_index
                             && note.slurred_from_previous
                             && !note.matched
@@ -1947,7 +2245,6 @@ pub(crate) fn chart_gameplay_system(
                         {
                             note.matched = true;
                             note.sustain_observed = duration;
-                            sprite.color = Color::srgb(0.3, 1.0, 0.45);
                             slur_hit = Some((entity, note.required, note.start));
                             break;
                         }
@@ -1960,7 +2257,7 @@ pub(crate) fn chart_gameplay_system(
                         feedback.message = "SLUR HIT".into();
                         feedback.until = time.elapsed_secs() + 0.75;
                     }
-                    for (_, mut note, _, _) in &mut notes {
+                    for (_, mut note) in &mut notes {
                         if note.slot_index == slot_index
                             && note.matched
                             && cents_error(pitch, note.pitch_hz).abs() <= 90.0
@@ -1971,7 +2268,7 @@ pub(crate) fn chart_gameplay_system(
                 }
                 InstrumentKind::Voice => {
                     let mut slur_hit = None;
-                    for (entity, mut note, _, mut color) in &mut vocal_notes {
+                    for (entity, mut note) in &mut vocal_notes {
                         if note.slot_index == slot_index
                             && note.slurred_from_previous
                             && !note.matched
@@ -1980,7 +2277,6 @@ pub(crate) fn chart_gameplay_system(
                         {
                             note.matched = true;
                             note.sustain_observed = duration;
-                            *color = TextColor(Color::srgb(0.3, 1.0, 0.45));
                             slur_hit = Some((entity, note.required, note.start));
                             break;
                         }
@@ -1993,7 +2289,7 @@ pub(crate) fn chart_gameplay_system(
                         feedback.message = "SLUR HIT".into();
                         feedback.until = time.elapsed_secs() + 0.75;
                     }
-                    for (_, mut note, _, _) in &mut vocal_notes {
+                    for (_, mut note) in &mut vocal_notes {
                         if note.slot_index == slot_index
                             && note.matched
                             && cents_error(pitch, note.pitch_hz).abs() <= 90.0
@@ -2007,7 +2303,7 @@ pub(crate) fn chart_gameplay_system(
             NotePhase::End => match kind {
                 InstrumentKind::Strings => {
                     let mut ended = Vec::new();
-                    for (entity, note, _, _) in &mut notes {
+                    for (entity, note) in &mut notes {
                         if note.slot_index == slot_index
                             && note.matched
                             && cents_error(pitch, note.pitch_hz).abs() <= 90.0
@@ -2027,7 +2323,7 @@ pub(crate) fn chart_gameplay_system(
                 }
                 InstrumentKind::Voice => {
                     let mut ended = Vec::new();
-                    for (entity, note, _, _) in &mut vocal_notes {
+                    for (entity, note) in &mut vocal_notes {
                         if note.slot_index == slot_index
                             && note.matched
                             && cents_error(pitch, note.pitch_hz).abs() <= 90.0
@@ -2049,7 +2345,7 @@ pub(crate) fn chart_gameplay_system(
             },
         }
     }
-    for (_, mut note, mut transform, mut sprite) in &mut notes {
+    for (_, mut note) in &mut notes {
         if !note.matched && !note.missed && elapsed > note.start + 0.25 {
             note.missed = true;
             if note.required {
@@ -2057,14 +2353,8 @@ pub(crate) fn chart_gameplay_system(
                 feedback.until = time.elapsed_secs() + 0.75;
             }
         }
-        let head_y = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
-        let height =
-            (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, (note.top_y - head_y).max(8.0));
-        let width = sprite.custom_size.map_or(32.0, |size| size.x);
-        sprite.custom_size = Some(Vec2::new(width, height));
-        transform.translation.y = head_y + height * 0.5;
     }
-    for (_, mut note, _) in &mut percussion_notes {
+    for (_, mut note) in &mut percussion_notes {
         if !note.matched && !note.missed && elapsed > note.start + 0.25 {
             note.missed = true;
             if note.required {
@@ -2073,7 +2363,7 @@ pub(crate) fn chart_gameplay_system(
             }
         }
     }
-    for (_, mut note, mut transform, mut color) in &mut vocal_notes {
+    for (_, mut note) in &mut vocal_notes {
         if !note.matched && !note.missed && elapsed > note.start + 0.25 {
             note.missed = true;
             if note.required {
@@ -2081,15 +2371,19 @@ pub(crate) fn chart_gameplay_system(
                 feedback.until = time.elapsed_secs() + 0.75;
             }
         }
-        transform.translation.x = note.hit_x + (note.start - elapsed) * CHART_NOTE_SPEED;
-        transform.translation.y = note.lane_y;
-        if note.missed {
-            *color = TextColor(Color::srgb(1.0, 0.3, 0.3));
-        }
     }
     if elapsed > performance.duration_seconds + 1.0 {
         next_state.set(AppState::ChartReview);
     }
+}
+
+// \/ AI_CODE \/
+/// Display the latest gameplay feedback independently of input matching. AI_CODE
+pub(crate) fn chart_feedback_display(
+    time: Res<Time>,
+    feedback: Res<ChartFeedback>,
+    mut feedback_text: Query<&mut Text2d, With<ChartFeedbackText>>,
+) {
     if let Ok(mut text) = feedback_text.single_mut() {
         text.0 = if feedback.until >= time.elapsed_secs() {
             feedback.message.clone()
@@ -2098,6 +2392,7 @@ pub(crate) fn chart_gameplay_system(
         };
     }
 }
+// /\ AI_CODE /\
 
 /// Keep future and expired targets out of neighboring highways and vocal strips. AI_CODE
 pub(crate) fn chart_note_visibility(
@@ -2107,38 +2402,40 @@ pub(crate) fn chart_note_visibility(
         (
             &Transform,
             &mut Visibility,
-            Option<&ChartNoteVisual>,
-            Option<&PercussionNoteVisual>,
-            Option<&VocalNoteVisual>,
+            Option<&ChartNoteTarget>,
+            Option<&PercussionNoteTarget>,
+            Option<&VocalNoteTarget>,
+            Option<&HighwayNote2d>,
+            Option<&VocalNote2d>,
         ),
         Or<(
-            With<ChartNoteVisual>,
-            With<PercussionNoteVisual>,
-            With<VocalNoteVisual>,
+            With<ChartNoteTarget>,
+            With<PercussionNoteTarget>,
+            With<VocalNoteTarget>,
         )>,
     >,
-    parents: Query<(&Children, &Sprite), Or<(With<ChartNoteVisual>, With<PercussionNoteVisual>)>>,
+    parents: Query<(&Children, &Sprite), Or<(With<ChartNoteTarget>, With<PercussionNoteTarget>)>>,
     mut labels: Query<
         &mut Transform,
         (
             With<Text2d>,
-            Without<ChartNoteVisual>,
-            Without<PercussionNoteVisual>,
-            Without<VocalNoteVisual>,
+            Without<ChartNoteTarget>,
+            Without<PercussionNoteTarget>,
+            Without<VocalNoteTarget>,
         ),
     >,
 ) {
     let elapsed = time.elapsed_secs() - session.started_at;
-    for (transform, mut visibility, string, drum, vocal) in &mut visuals {
-        let visible = if let Some(note) = string {
-            let head = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
-            head <= note.top_y - 18.0 && head >= note.hit_line_y - 24.0
-        } else if let Some(note) = drum {
-            let head = note.hit_line_y + (note.start - elapsed) * CHART_NOTE_SPEED;
-            head <= note.top_y - 18.0 && head >= note.hit_line_y - 24.0
-        } else if let Some(note) = vocal {
-            transform.translation.x <= -note.hit_x + 60.0
-                && transform.translation.x >= note.hit_x - 30.0
+    for (transform, mut visibility, string, drum, vocal, highway, vocal_layout) in &mut visuals {
+        let start = string
+            .map(|note| note.start)
+            .or_else(|| drum.map(|note| note.start));
+        let visible = if let (Some(start), Some(layout)) = (start, highway) {
+            let head = layout.hit_line_y + (start - elapsed) * CHART_NOTE_SPEED;
+            head <= layout.top_y - 18.0 && head >= layout.hit_line_y - 24.0
+        } else if let (Some(_), Some(layout)) = (vocal, vocal_layout) {
+            transform.translation.x <= -layout.hit_x + 60.0
+                && transform.translation.x >= layout.hit_x - 30.0
         } else {
             continue;
         };

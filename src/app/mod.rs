@@ -212,7 +212,8 @@ pub(crate) fn run() {
             (
                 chart_gameplay_system,
                 chart_menu_input,
-                percussion_note_motion,
+                chart_note_motion,
+                chart_feedback_display,
             )
                 .chain()
                 .run_if(in_state(AppState::ChartGameplay)),
@@ -221,7 +222,7 @@ pub(crate) fn run() {
             Update,
             chart_note_visibility
                 .after(chart_gameplay_system)
-                .after(percussion_note_motion)
+                .after(chart_note_motion)
                 .run_if(in_state(AppState::ChartGameplay)),
         )
         .add_systems(OnExit(AppState::ChartGameplay), cleanup_chart_entities)

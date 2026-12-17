@@ -155,7 +155,8 @@ string count. Drum lanes use the bound kit, with full-width kick bars. Two separ
 horizontal vocal strips show pitch targets, duration bars, and lyric prompts. Parts
 share available screen width; crowded lineups use two highway rows with fixed lane
 geometry for the song. Hits, misses, sustain results, and the review use compiled
-runtime targets and their selected input slots, not track display names.
+runtime targets and their selected input slots, not track display names. Scoring
+continues independently of whether a target is currently visible on its highway.
 
 Set Up contains the following options:
 

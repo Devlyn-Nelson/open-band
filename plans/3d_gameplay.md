@@ -7,13 +7,17 @@ This plan expands the future 3D highway section of [gameplay-overlay.md](gamepla
 
 ## 1. Separate gameplay from presentation
 
-- [ ] Keep the compiled performance, song clock, input matching, hit windows, and
+- [x] Keep the compiled performance, song clock, input matching, hit windows, and
   scoring independent of the renderer.
-- [ ] Refactor song gameplay in `src/screens/songs/mod.rs` so matching and scoring
+- [x] Refactor song gameplay in `src/screens/songs/mod.rs` so matching and scoring
   do not depend on 2D `Sprite` components or visibility. Targets outside the visible
   highway must remain scoreable.
-- [ ] Preserve runtime track and slot bindings, source references, required and
+- [x] Preserve runtime track and slot bindings, source references, required and
   optional targets, hit and miss feedback, and sustain behavior.
+
+Gameplay targets retain their source references and matching state independently of
+the current 2D presentation. Separate systems update note motion, colors, visibility,
+and feedback; removing render components or hiding a target does not prevent scoring.
 
 ## 2. Build the 3D highway
 
