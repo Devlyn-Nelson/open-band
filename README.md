@@ -148,8 +148,10 @@ The check identifies the input, string, target note, and measured cents. Debug
 keyboard instruments are software-only and skip physical tuning verification.
 All checks must pass before the five-second count-in begins; `Esc` returns to Songs.
 
-Gameplay uses colored downward-scrolling string and drum highways with bottom hit
-receptors, similar to Guitar Hero's general layout. Every string target shows its
+Gameplay uses perspective 3D string and drum runways with bottom hit receptors,
+similar to Guitar Hero and Clone Hero. The 2D target presentation currently retains
+the existing HUD and vocal strips; a three-second lookahead maps targets to the fixed
+hit line. Every string target shows its
 fret number, including open-string `0`; lanes use the bound instrument's actual
 string count. Drum lanes use the bound kit, with full-width kick bars. Two separate
 horizontal vocal strips show pitch targets, duration bars, and lyric prompts. Parts

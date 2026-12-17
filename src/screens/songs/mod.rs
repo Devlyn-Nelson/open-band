@@ -11,6 +11,12 @@ pub(crate) use tuning::{chart_tuning_check_system, setup_chart_tuning_check};
 pub(crate) const CHART_HIT_LINE_Y: f32 = -250.0;
 pub(crate) const CHART_NOTE_SPEED: f32 = 260.0;
 
+// \/ AI_CODE \/
+fn duration_sustain_height(layout: &HighwayNote2d, duration: f32) -> f32 {
+    (duration / highway::CHART_LOOKAHEAD_SECONDS * (layout.top_y - layout.hit_line_y)).max(8.0)
+}
+// /\ AI_CODE /\
+
 /// AI_CODE
 #[derive(Resource)]
 pub(crate) struct SongMenuSelection {
@@ -1059,9 +1065,9 @@ mod tests {
         assert_eq!(sprite.color, Color::srgb(0.3, 1.0, 0.45));
         let note = app.world().get::<ChartNoteTarget>(entity).unwrap();
         let layout = app.world().get::<HighwayNote2d>(entity).unwrap();
-        let head = layout.hit_line_y + note.start * CHART_NOTE_SPEED;
-        let height =
-            (8.0 + note.duration * CHART_NOTE_SPEED).clamp(8.0, (layout.top_y - head).max(8.0));
+        let head = highway::target_y(layout, note.start, 0.0);
+        let height = (duration_sustain_height(layout, note.duration))
+            .clamp(8.0, (layout.top_y - head).max(8.0));
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation.y,
             head + height / 2.0
@@ -1673,7 +1679,22 @@ pub(crate) fn setup_chart_gameplay(
     mut commands: Commands,
     session: Res<ChartSession>,
     windows: Query<&Window>,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut menu_cameras: Query<&mut Camera, With<MenuCamera>>,
 ) {
+    // \/ AI_CODE \/ 
+    if let Ok(mut camera) = menu_cameras.single_mut() {
+        camera.order = 10;
+        camera.clear_color = ClearColorConfig::None;
+    }
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 48.0, 66.0)
+            .looking_at(Vec3::new(0.0, 0.0, -30.0), Vec3::Y),
+        ChartEntity,
+    ));
+    // /\ AI_CODE /\
     commands.spawn((
         Text2d::new(""),
         TextFont {
@@ -1736,7 +1757,13 @@ pub(crate) fn setup_chart_gameplay(
             .iter()
             .find(|model| model.track_index == highway.track_index)
             .unwrap();
-        highway::spawn(&mut commands, highway, model);
+        highway::spawn(
+            &mut commands,
+            meshes.as_deref_mut(),
+            materials.as_deref_mut(),
+            highway,
+            model,
+        );
     }
     let mut vocal_row = 0;
     for track in &performance.tracks {
@@ -2077,8 +2104,8 @@ pub(crate) fn chart_note_motion(
                 .map(|note| (note.start, note.duration, note.matched, 32.0))
                 .or_else(|| drum.map(|note| (note.start, note.duration, note.matched, 60.0)));
             if let Some((start, duration, matched, default_width)) = target {
-                let head_y = layout.hit_line_y + (start - elapsed) * CHART_NOTE_SPEED;
-                let height = (8.0 + duration * CHART_NOTE_SPEED)
+                let head_y = highway::target_y(layout, start, elapsed);
+                let height = duration_sustain_height(layout, duration)
                     .clamp(8.0, (layout.top_y - head_y).max(8.0));
                 let width = sprite.custom_size.map_or(default_width, |size| size.x);
                 sprite.custom_size = Some(Vec2::new(width, height));
@@ -2431,8 +2458,8 @@ pub(crate) fn chart_note_visibility(
             .map(|note| note.start)
             .or_else(|| drum.map(|note| note.start));
         let visible = if let (Some(start), Some(layout)) = (start, highway) {
-            let head = layout.hit_line_y + (start - elapsed) * CHART_NOTE_SPEED;
-            head <= layout.top_y - 18.0 && head >= layout.hit_line_y - 24.0
+            let head = highway::target_y(layout, start, elapsed);
+            head <= layout.top_y - 18.0 && head >= layout.hit_line_y
         } else if let (Some(_), Some(layout)) = (vocal, vocal_layout) {
             transform.translation.x <= -layout.hit_x + 60.0
                 && transform.translation.x >= layout.hit_x - 30.0
