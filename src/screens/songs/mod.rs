@@ -170,6 +170,39 @@ pub(crate) struct HighwayNote3d {
 }
 // /\ AI_CODE /\
 
+// \/ AI_CODE \/ 
+/// Presentation-only mesh shape for a compiled gameplay target. AI_CODE
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HighwayNoteShape {
+    Block,
+    Cymbal,
+    Bar,
+    Generic,
+}
+
+/// Select string targets as blocks without coupling chart data to mesh types. AI_CODE
+pub(crate) fn string_note_shape() -> HighwayNoteShape {
+    HighwayNoteShape::Block
+}
+
+/// Select percussion presentation from runtime lane-span and symbol metadata. AI_CODE
+pub(crate) fn percussion_note_shape(target: &PercussionTarget) -> HighwayNoteShape {
+    if target.lane_span.is_some() {
+        HighwayNoteShape::Bar
+    } else {
+        match target.symbol.as_deref() {
+            Some("cymbal" | "crash" | "ride" | "hihat" | "china" | "splash") => {
+                HighwayNoteShape::Cymbal
+            }
+            Some("tom" | "cowbell" | "rim" | "cross-stick" | "snare") => {
+                HighwayNoteShape::Block
+            }
+            Some(_) | None => HighwayNoteShape::Generic,
+        }
+    }
+}
+// /\ AI_CODE /\
+
 /// Screen-space position for the current 2D vocal presentation. AI_CODE
 #[derive(Component)]
 pub(crate) struct VocalNote2d {
@@ -929,6 +962,42 @@ pub(crate) fn cleanup_chart_tuning_setup(
 // \/ AI_CODE \/
 mod tests {
     use super::*;
+
+    /// Presentation shape selection keeps chart/runtime target data separate. AI_CODE
+    #[test]
+    fn highway_note_shapes_select_from_runtime_metadata() {
+        assert_eq!(
+            string_note_shape(),
+            HighwayNoteShape::Block,
+        );
+        assert_eq!(
+            percussion_note_shape(&PercussionTarget {
+                piece: "kick".into(),
+                lane: None,
+                lane_span: Some("yellow".into()),
+                symbol: None,
+            }),
+            HighwayNoteShape::Bar,
+        );
+        assert_eq!(
+            percussion_note_shape(&PercussionTarget {
+                piece: "crash".into(),
+                lane: Some(3),
+                lane_span: None,
+                symbol: Some("crash".into()),
+            }),
+            HighwayNoteShape::Cymbal,
+        );
+        assert_eq!(
+            percussion_note_shape(&PercussionTarget {
+                piece: "mystery".into(),
+                lane: Some(1),
+                lane_span: None,
+                symbol: Some("future-shape".into()),
+            }),
+            HighwayNoteShape::Generic,
+        );
+    }
 
     fn tuning_test_chart() -> Chart {
         serde_json::from_str(
@@ -1866,6 +1935,9 @@ pub(crate) fn setup_chart_gameplay(
                     if !guidance.is_empty() {
                         label.push_str(&format!("\n{guidance}"));
                     }
+                    if !event.required {
+                        label.insert_str(0, "OPTIONAL\n");
+                    }
                     let world_x = highway.world_x(x);
                     let lane_width = highway.world_lane_width() * 0.8;
                     let mut target_entity = commands.entity(entity);
@@ -1886,23 +1958,15 @@ pub(crate) fn setup_chart_gameplay(
                                 far_z: highway::CHART_WORLD_FAR_Z,
                             },
                         ));
-                    if let (Some(meshes), Some(materials)) =
-                        (&mut meshes, &mut materials)
-                    {
-                        target_entity.insert((
-                            Mesh3d(meshes.add(Cuboid::new(lane_width, 0.12, 0.8))),
-                            MeshMaterial3d(materials.add(StandardMaterial {
-                                base_color: lane_color(target.string).with_alpha(if event.required {
-                                    0.95
-                                } else {
-                                    0.45
-                                }),
-                                emissive: lane_color(target.string).into(),
-                                perceptual_roughness: 0.55,
-                                ..default()
-                            })),
-                        ));
-                    }
+                    highway::spawn_note_shape(
+                        &mut target_entity,
+                        meshes.as_deref_mut(),
+                        materials.as_deref_mut(),
+                        string_note_shape(),
+                        lane_width,
+                        lane_color(target.string),
+                        event.required,
+                    );
                     target_entity.with_children(|parent| {
                             parent.spawn((
                                 Text2d::new(label),
@@ -1958,15 +2022,25 @@ pub(crate) fn setup_chart_gameplay(
                     } else {
                         format!("{}\n{guidance}", target.piece)
                     };
+                    let label = if event.required {
+                        label
+                    } else {
+                        format!("OPTIONAL\n{label}")
+                    };
                     let world_x = highway.world_x(x);
                     let world_width = width * highway::CHART_WORLD_X_SCALE;
+                    let shape = percussion_note_shape(target);
                     let mut target_entity = commands.entity(entity);
                     target_entity.insert((
                             Transform::from_xyz(
                                 world_x,
                                 0.0,
                                 highway::target_z(event.start_seconds, 0.0),
-                            ),
+                            ).with_scale(if shape == HighwayNoteShape::Cymbal {
+                                Vec3::new(1.0, 0.18, 1.0)
+                            } else {
+                                Vec3::ONE
+                            }),
                             Visibility::Inherited,
                             HighwayNote2d {
                                 hit_line_y: highway.hit_y,
@@ -1978,19 +2052,15 @@ pub(crate) fn setup_chart_gameplay(
                                 far_z: highway::CHART_WORLD_FAR_Z,
                             },
                         ));
-                    if let (Some(meshes), Some(materials)) =
-                        (&mut meshes, &mut materials)
-                    {
-                        target_entity.insert((
-                            Mesh3d(meshes.add(Cuboid::new(world_width, 0.12, 0.8))),
-                            MeshMaterial3d(materials.add(StandardMaterial {
-                                base_color: color.with_alpha(if event.required { 0.95 } else { 0.45 }),
-                                emissive: color.into(),
-                                perceptual_roughness: 0.55,
-                                ..default()
-                            })),
-                        ));
-                    }
+                    highway::spawn_note_shape(
+                        &mut target_entity,
+                        meshes.as_deref_mut(),
+                        materials.as_deref_mut(),
+                        shape,
+                        world_width,
+                        color,
+                        event.required,
+                    );
                     target_entity.with_children(|parent| {
                             parent.spawn((
                                 Text2d::new(label),

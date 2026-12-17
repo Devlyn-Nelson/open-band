@@ -98,6 +98,7 @@ pub(super) fn spawn(
             ChartEntity,
         ));
     }
+
     commands.spawn((
         Text2d::new(label),
         TextFont {
@@ -167,6 +168,41 @@ pub(super) fn spawn(
             ChartEntity,
         ));
     }
+}
+
+/// Spawn the presentation-only mesh selected for a compiled runtime target. AI_CODE
+pub(super) fn spawn_note_shape(
+    target: &mut EntityCommands,
+    meshes: Option<&mut Assets<Mesh>>,
+    materials: Option<&mut Assets<StandardMaterial>>,
+    shape: HighwayNoteShape,
+    width: f32,
+    color: Color,
+    required: bool,
+) {
+    let (Some(meshes), Some(materials)) = (meshes, materials) else {
+        return;
+    };
+    let alpha = if required { 0.95 } else { 0.45 };
+    let mesh = match shape {
+        HighwayNoteShape::Block => meshes.add(Cuboid::new(width, 0.12, 0.8)),
+        HighwayNoteShape::Cymbal => meshes.add(Sphere::new(width * 0.55)),
+        HighwayNoteShape::Bar => meshes.add(Cuboid::new(width, 0.14, 0.8)),
+        HighwayNoteShape::Generic => meshes.add(Cuboid::new(width * 0.9, 0.12, 0.8)),
+    };
+    target.insert((
+        Mesh3d(mesh),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: color.with_alpha(alpha),
+            emissive: color.into(),
+            perceptual_roughness: if shape == HighwayNoteShape::Cymbal {
+                0.35
+            } else {
+                0.55
+            },
+            ..default()
+        })),
+    ));
 }
 
 /// Tile parts proportionally; use two rows if a lane would be narrower than 36px. AI_CODE

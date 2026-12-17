@@ -36,16 +36,16 @@ and feedback; removing render components or hiding a target does not prevent sco
 
 ## 3. Add extensible note shapes
 
-- [ ] Select note shapes in the presentation layer using compiled runtime targets;
+- [x] Select note shapes in the presentation layer using compiled runtime targets;
   do not couple chart data or scoring to meshes.
-- [ ] Render **blocks** for string plucks and strums and standard drum hits such as
+- [x] Render **blocks** for string plucks and strums and standard drum hits such as
   toms. String blocks must show the existing fret number or note-name guidance.
-- [ ] Render a visually distinct **cymbal** shape for cymbal and hi-hat hits.
-- [ ] Render a full-width **bar** for lane-spanning percussion such as kick drums.
-- [ ] Use percussion `symbol` and `lane_span` metadata for shape selection, with a
+- [x] Render a visually distinct **cymbal** shape for cymbal and hi-hat hits.
+- [x] Render a full-width **bar** for lane-spanning percussion such as kick drums.
+- [x] Use percussion `symbol` and `lane_span` metadata for shape selection, with a
   deterministic generic shape for unrecognized symbols. Keep shape selection easy to
   extend with X and circle shapes later, without implementing those shapes now.
-- [ ] Preserve guidance and distinguish required from optional targets without
+- [x] Preserve guidance and distinguish required from optional targets without
   relying on color alone for cymbal versus block identification.
 
 ## 4. Preserve multiplayer and readability

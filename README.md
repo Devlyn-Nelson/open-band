@@ -150,7 +150,10 @@ All checks must pass before the five-second count-in begins; `Esc` returns to So
 
 Gameplay uses perspective 3D string and drum runways with bottom hit receptors,
 similar to Guitar Hero and Clone Hero. The 3D targets use a three-second lookahead,
-with sustain guidance extending along the runway. The existing 2D HUD and vocal strips remain
+with sustain guidance extending along the runway. String targets use blocks, cymbal
+and hi-hat targets use flattened cymbal meshes, kick/lane-span targets use full-width
+bars, and unrecognized symbols use a deterministic generic block. Optional targets are
+marked by text rather than relying on color alone. The existing 2D HUD and vocal strips remain
 separate; targets map to the fixed
 hit line. Every string target shows its
 fret number, including open-string `0`; lanes use the bound instrument's actual
