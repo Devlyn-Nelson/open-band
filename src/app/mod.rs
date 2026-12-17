@@ -226,6 +226,12 @@ pub(crate) fn run() {
                 .after(chart_note_motion)
                 .run_if(in_state(AppState::ChartGameplay)),
         )
+        .add_systems(
+            Update,
+            chart_note_labels
+                .after(chart_note_visibility)
+                .run_if(in_state(AppState::ChartGameplay)),
+        )
         .add_systems(OnExit(AppState::ChartGameplay), cleanup_chart_entities)
         .add_systems(OnEnter(AppState::ChartReview), setup_chart_review)
         .add_systems(

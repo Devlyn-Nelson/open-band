@@ -4,6 +4,14 @@ pub(super) const CHART_LOOKAHEAD_SECONDS: f32 = 3.0;
 pub(super) const CHART_WORLD_X_SCALE: f32 = 0.075;
 pub(super) const CHART_WORLD_HIT_Z: f32 = 18.0;
 pub(super) const CHART_WORLD_FAR_Z: f32 = -82.0;
+pub(super) const CHART_MAX_LAYOUT_WIDTH: f32 = 640.0;
+pub(super) const CHART_NOTE_DEPTH: f32 = 0.8;
+
+/// Fit both highway edges at the hit line within the camera's horizontal view. AI_CODE
+pub(super) fn framing_fov(layout_width: f32, aspect: f32, depth: f32) -> f32 {
+    let half_width = layout_width * CHART_WORLD_X_SCALE * 0.55;
+    (2.0 * (half_width / (depth * aspect)).atan()).max(std::f32::consts::FRAC_PI_4)
+}
 
 /// Stable, track-owned geometry shared by string and percussion highways. AI_CODE
 #[derive(Clone, Debug)]
@@ -56,7 +64,15 @@ pub(super) fn target_y(layout: &HighwayNote2d, scheduled_at: f32, elapsed: f32) 
 pub(super) fn target_z(scheduled_at: f32, elapsed: f32) -> f32 {
     CHART_WORLD_HIT_Z
         + (CHART_WORLD_FAR_Z - CHART_WORLD_HIT_Z)
-            * ((scheduled_at - elapsed) / CHART_LOOKAHEAD_SECONDS).clamp(-1.0, 1.0)
+            * ((scheduled_at - elapsed) / CHART_LOOKAHEAD_SECONDS)
+}
+
+/// Keep the entire note visible until its trailing edge crosses the hit line. AI_CODE
+pub(super) fn note_visible(start: f32, duration: f32, elapsed: f32) -> bool {
+    let minimum_duration = CHART_NOTE_DEPTH * CHART_LOOKAHEAD_SECONDS
+        / (CHART_WORLD_HIT_Z - CHART_WORLD_FAR_Z);
+    elapsed >= start - CHART_LOOKAHEAD_SECONDS
+        && elapsed <= start + duration.max(minimum_duration)
 }
 
 /// Return stable lane identity and screen width independently of the 3D mesh. AI_CODE
@@ -336,6 +352,35 @@ mod tests {
         assert_eq!(target_z(3.0, 0.0), CHART_WORLD_FAR_Z);
         assert_eq!(target_z(3.0, 3.0), CHART_WORLD_HIT_Z);
         assert!((target_z(3.0, 4.0) - 51.333332).abs() < 0.001);
+        assert!(target_z(3.0, 8.0) > target_z(3.0, 7.0));
+    }
+
+    /// Long sustains remain visible until their scheduled tail crosses the hit line. AI_CODE
+    #[test]
+    fn note_visibility_includes_entire_sustain() {
+        assert!(!note_visible(5.0, 4.0, 1.99));
+        assert!(note_visible(5.0, 4.0, 2.0));
+        assert!(note_visible(5.0, 4.0, 5.0));
+        assert!(note_visible(5.0, 4.0, 8.99));
+        assert!(note_visible(5.0, 4.0, 9.0));
+        assert!(!note_visible(5.0, 4.0, 9.01));
+        assert!(note_visible(5.0, 0.0, 5.01));
+        assert!(!note_visible(5.0, 0.0, 5.03));
+    }
+
+    /// Hit-line edges stay within the camera view across common aspect ratios. AI_CODE
+    #[test]
+    fn camera_fits_solo_highway_at_hit_line() {
+        let camera = Transform::from_xyz(0.0, 48.0, 66.0)
+            .looking_at(Vec3::new(0.0, 0.0, -30.0), Vec3::Y);
+        let hit = Vec3::new(0.0, 0.0, CHART_WORLD_HIT_Z);
+        let depth = camera.forward().dot(hit - camera.translation);
+        for aspect in [0.6_f32, 1.0, 16.0 / 9.0, 3.0] {
+            let fov = framing_fov(CHART_MAX_LAYOUT_WIDTH, aspect, depth);
+            let view_half_width = depth * (fov / 2.0).tan() * aspect;
+            let highway_half_width = CHART_MAX_LAYOUT_WIDTH * CHART_WORLD_X_SCALE / 2.0;
+            assert!(view_half_width >= highway_half_width * 1.09);
+        }
     }
 
     /// Empty, solo, mixed, and crowded parts retain lane identity and bounds. AI_CODE
