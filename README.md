@@ -148,14 +148,22 @@ The check identifies the input, string, target note, and measured cents. Debug
 keyboard instruments are software-only and skip physical tuning verification.
 All checks must pass before the five-second count-in begins; `Esc` returns to Songs.
 
-Gameplay uses colored downward-scrolling string and drum highways with bottom hit
-receptors, similar to Guitar Hero's general layout. Every string target shows its
-fret number, including open-string `0`; lanes use the bound instrument's actual
+Gameplay uses perspective 3D string and drum runways with bottom hit receptors,
+similar to Guitar Hero and Clone Hero. The 3D targets use a three-second lookahead,
+with sustain guidance extending along the runway. String targets use blocks, cymbal
+and hi-hat targets use flattened cymbal meshes, kick/lane-span targets use full-width
+bars, and unrecognized symbols use a deterministic generic block. Optional targets are
+marked by text rather than relying on color alone. The existing 2D HUD and vocal strips
+remain separate; targets map to the fixed hit line and remain visible until their tails
+pass it. Each string note displays its fret number, including open-string `0`, on its
+3D block. Lanes use the bound instrument's actual
 string count. Drum lanes use the bound kit, with full-width kick bars. Two separate
 horizontal vocal strips show pitch targets, duration bars, and lyric prompts. Parts
 share available screen width; crowded lineups use two highway rows with fixed lane
-geometry for the song. Hits, misses, sustain results, and the review use compiled
-runtime targets and their selected input slots, not track display names.
+geometry for the song. Resizing does not alter target timing or lane assignment.
+Hits, misses, sustain results, and the review use compiled
+runtime targets and their selected input slots, not track display names. Scoring
+continues independently of whether a target is currently visible on its highway.
 
 Set Up contains the following options:
 

@@ -3225,9 +3225,27 @@ pub(crate) fn editor_browse_input(
 
 /// AI_CODE
 pub(crate) fn editor_browse_display(
+    // \/ AI_CODE \/
+    mut commands: Commands,
     browser: Res<EditorBrowser>,
     mut text: Query<(&mut Text, &mut MenuMouse), With<EditorText>>,
+    mut controls: Query<&mut Visibility, Or<(With<SheetToolbarButton>, With<TabFretChoiceButton>)>>,
+    document_visuals: Query<Entity, Or<(
+        With<sheet::SheetEngravingLabel>,
+        With<sheet::SheetTabBadge>,
+        With<tab::TabSymbolLabel>,
+        With<tab::TabNoteBadge>,
+    )>>,
+    // /\ AI_CODE /\
 ) {
+    // \/ AI_CODE \/
+    for mut visibility in &mut controls {
+        *visibility = Visibility::Hidden;
+    }
+    for entity in &document_visuals {
+        commands.entity(entity).despawn();
+    }
+    // /\ AI_CODE /\
     let Ok((mut text, mut menu_mouse)) = text.single_mut() else {
         return;
     };
@@ -3254,6 +3272,70 @@ pub(crate) fn editor_browse_display(
         "OPEN BAND  //  CHART EDITOR\n\n{entries}\n\n\
         Up/Down: select     Enter: edit chart     N: new chart     Esc: home",
     ));
+}
+
+/// Closing a chart clears both views while preserving controls for the next chart. AI_CODE
+#[test]
+fn closing_chart_clears_document_visuals_and_restores_controls_on_reopen() {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::gizmos::{AppGizmoBuilder, GizmoAsset, config::DefaultGizmoConfigGroup};
+    use bevy::input::mouse::MouseWheel;
+    use bevy::window::PrimaryWindow;
+
+    let mut app = App::new();
+    app.init_gizmo_group::<DefaultGizmoConfigGroup>()
+        .init_resource::<Assets<GizmoAsset>>()
+        .add_message::<MouseWheel>()
+        .add_message::<KeyboardInput>()
+        .insert_resource(ButtonInput::<KeyCode>::default())
+        .insert_resource(ButtonInput::<MouseButton>::default())
+        .insert_resource(PersistentSettings::default())
+        .insert_resource(NextState::<AppState>::default())
+        .add_systems(Startup, setup_editor)
+        .add_systems(Update, editor_browse_input.run_if(not(resource_exists::<EditorDocument>)))
+        .add_systems(Update, editor_tracks_input.run_if(resource_exists::<EditorDocument>))
+        .add_systems(Update, editor_browse_display
+            .run_if(not(resource_exists::<EditorDocument>))
+            .after(editor_tracks_input))
+        .add_systems(Update, sheet_toolbar_display.run_if(resource_exists::<EditorDocument>));
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
+    app.update();
+
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    assert!(sheet_edit_pitch(&mut document, 0, 40, &SheetTools::default()));
+    app.insert_resource(document);
+    app.world_mut().run_system_once(sheet_view_system).unwrap();
+    app.world_mut().resource_mut::<EditorDocument>().view_mode = EditorViewMode::Tab;
+    app.world_mut().run_system_once(tab_view_system).unwrap();
+    assert!(app.world_mut().query_filtered::<Entity, With<sheet::SheetEngravingLabel>>().iter(app.world()).count() > 0);
+    assert!(app.world_mut().query_filtered::<Entity, With<sheet::SheetTabBadge>>().iter(app.world()).count() > 0);
+    assert!(app.world_mut().query_filtered::<Entity, With<tab::TabSymbolLabel>>().iter(app.world()).count() > 0);
+    assert!(app.world_mut().query_filtered::<Entity, With<tab::TabNoteBadge>>().iter(app.world()).count() > 0);
+    app.update();
+
+    let mut choices = app.world_mut().query_filtered::<&mut Visibility, With<TabFretChoiceButton>>();
+    for mut visibility in choices.iter_mut(app.world_mut()) {
+        *visibility = Visibility::Inherited;
+    }
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+    app.update();
+    assert!(!app.world().contains_resource::<EditorDocument>());
+    assert!(matches!(app.world().resource::<NextState<AppState>>(), NextState::Unchanged));
+    assert_eq!(app.world_mut().query_filtered::<Entity, Or<(
+        With<sheet::SheetEngravingLabel>, With<sheet::SheetTabBadge>,
+        With<tab::TabSymbolLabel>, With<tab::TabNoteBadge>,
+    )>>().iter(app.world()).count(), 0);
+    let mut controls = app.world_mut().query_filtered::<&Visibility, Or<(With<SheetToolbarButton>, With<TabFretChoiceButton>)>>();
+    assert!(controls.iter(app.world()).all(|visibility| *visibility == Visibility::Hidden));
+
+    let mut document = new_chart_document();
+    ensure_editor_has_track(&mut document);
+    app.insert_resource(document);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+    app.update();
+    let mut toolbar = app.world_mut().query_filtered::<&Visibility, With<SheetToolbarButton>>();
+    assert!(toolbar.iter(app.world()).any(|visibility| *visibility == Visibility::Inherited));
 }
 
 /// AI_CODE

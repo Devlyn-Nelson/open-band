@@ -212,7 +212,9 @@ pub(crate) fn run() {
             (
                 chart_gameplay_system,
                 chart_menu_input,
-                percussion_note_motion,
+                chart_note_motion,
+                chart_feedback_display,
+                chart_viewport_resize,
             )
                 .chain()
                 .run_if(in_state(AppState::ChartGameplay)),
@@ -221,10 +223,19 @@ pub(crate) fn run() {
             Update,
             chart_note_visibility
                 .after(chart_gameplay_system)
-                .after(percussion_note_motion)
+                .after(chart_note_motion)
                 .run_if(in_state(AppState::ChartGameplay)),
         )
-        .add_systems(OnExit(AppState::ChartGameplay), cleanup_chart_entities)
+        .add_systems(
+            Update,
+            chart_note_labels
+                .after(chart_note_visibility)
+                .run_if(in_state(AppState::ChartGameplay)),
+        )
+        .add_systems(
+            OnExit(AppState::ChartGameplay),
+            (cleanup_chart_entities, restore_gameplay_menu_camera),
+        )
         .add_systems(OnEnter(AppState::ChartReview), setup_chart_review)
         .add_systems(
             Update,
@@ -273,7 +284,10 @@ pub(crate) fn run() {
             Update,
             editor_browse_display
                 .run_if(in_state(AppState::Editor))
-                .run_if(not(resource_exists::<EditorDocument>)),
+                // \/ AI_CODE \/
+                .run_if(not(resource_exists::<EditorDocument>))
+                .after(editor_tracks_input),
+                // /\ AI_CODE /\
         )
         .add_systems(
             Update,
