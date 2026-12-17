@@ -149,8 +149,9 @@ keyboard instruments are software-only and skip physical tuning verification.
 All checks must pass before the five-second count-in begins; `Esc` returns to Songs.
 
 Gameplay uses perspective 3D string and drum runways with bottom hit receptors,
-similar to Guitar Hero and Clone Hero. The 2D target presentation currently retains
-the existing HUD and vocal strips; a three-second lookahead maps targets to the fixed
+similar to Guitar Hero and Clone Hero. The 3D targets use a three-second lookahead,
+with sustain guidance extending along the runway. The existing 2D HUD and vocal strips remain
+separate; targets map to the fixed
 hit line. Every string target shows its
 fret number, including open-string `0`; lanes use the bound instrument's actual
 string count. Drum lanes use the bound kit, with full-width kick bars. Two separate

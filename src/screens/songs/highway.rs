@@ -1,9 +1,9 @@
 use super::*;
 
 pub(super) const CHART_LOOKAHEAD_SECONDS: f32 = 3.0;
-const CHART_WORLD_X_SCALE: f32 = 0.075;
-const CHART_WORLD_HIT_Z: f32 = 18.0;
-const CHART_WORLD_FAR_Z: f32 = -82.0;
+pub(super) const CHART_WORLD_X_SCALE: f32 = 0.075;
+pub(super) const CHART_WORLD_HIT_Z: f32 = 18.0;
+pub(super) const CHART_WORLD_FAR_Z: f32 = -82.0;
 
 /// Stable, track-owned geometry shared by string and percussion highways. AI_CODE
 #[derive(Clone, Debug)]

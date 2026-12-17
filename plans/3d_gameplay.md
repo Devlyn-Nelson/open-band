@@ -24,14 +24,14 @@ and feedback; removing render components or hiding a target does not prevent sco
 - [x] Replace the 2D geometry in `src/screens/songs/highway.rs` with a perspective
   runway, lane dividers, receptors, and a fixed hit line. Keep lane positions and
   widths stable in highway coordinates.
-- [ ] Derive each target's distance from its scheduled time and the shared song
+- [x] Derive each target's distance from its scheduled time and the shared song
   clock. Its head must reach the hit line exactly at its scheduled time, regardless
   of frame rate. Start with a tunable three-second lookahead and adjust through
   playtesting.
-- [ ] Add a gameplay-only 3D camera and appropriate render ordering or layers while
+- [x] Add a gameplay-only 3D camera and appropriate render ordering or layers while
   retaining the existing 2D HUD and vocal strips. Clean up the camera and scene when
   leaving gameplay without affecting other screens.
-- [ ] Render sustain guidance along the highway, including tails that extend beyond
+- [x] Render sustain guidance along the highway, including tails that extend beyond
   the visible area, without changing sustain scoring.
 
 ## 3. Add extensible note shapes

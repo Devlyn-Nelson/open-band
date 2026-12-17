@@ -11,12 +11,6 @@ pub(crate) use tuning::{chart_tuning_check_system, setup_chart_tuning_check};
 pub(crate) const CHART_HIT_LINE_Y: f32 = -250.0;
 pub(crate) const CHART_NOTE_SPEED: f32 = 260.0;
 
-// \/ AI_CODE \/
-fn duration_sustain_height(layout: &HighwayNote2d, duration: f32) -> f32 {
-    (duration / highway::CHART_LOOKAHEAD_SECONDS * (layout.top_y - layout.hit_line_y)).max(8.0)
-}
-// /\ AI_CODE /\
-
 /// AI_CODE
 #[derive(Resource)]
 pub(crate) struct SongMenuSelection {
@@ -165,6 +159,16 @@ pub(crate) struct HighwayNote2d {
     hit_line_y: f32,
     top_y: f32,
 }
+
+// \/ AI_CODE \/ 
+/// Stable 3D presentation data for a highway target. AI_CODE
+#[derive(Component)]
+pub(crate) struct HighwayNote3d {
+    world_x: f32,
+    hit_z: f32,
+    far_z: f32,
+}
+// /\ AI_CODE /\
 
 /// Screen-space position for the current 2D vocal presentation. AI_CODE
 #[derive(Component)]
@@ -1061,16 +1065,19 @@ mod tests {
             feedback.until = 1.0;
         }
         app.update();
-        let sprite = app.world().get::<Sprite>(entity).unwrap();
-        assert_eq!(sprite.color, Color::srgb(0.3, 1.0, 0.45));
         let note = app.world().get::<ChartNoteTarget>(entity).unwrap();
-        let layout = app.world().get::<HighwayNote2d>(entity).unwrap();
-        let head = highway::target_y(layout, note.start, 0.0);
-        let height = (duration_sustain_height(layout, note.duration))
-            .clamp(8.0, (layout.top_y - head).max(8.0));
+        let presentation = app.world().get::<HighwayNote3d>(entity).unwrap();
+        let head_z = highway::target_z(note.start, 0.0);
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation.y,
-            head + height / 2.0
+            0.0
+        );
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation.z,
+            head_z - (((note.duration / highway::CHART_LOOKAHEAD_SECONDS)
+                * (presentation.hit_z - presentation.far_z).abs())
+                .clamp(0.8, 40.0)
+                * 0.5)
         );
         let mut feedback_text = app
             .world_mut()
@@ -1371,7 +1378,6 @@ mod tests {
             app.world().get::<Visibility>(entity),
             Some(&Visibility::Hidden)
         );
-        app.world_mut().entity_mut(entity).remove::<Sprite>();
         app.world_mut().entity_mut(entity).remove::<Transform>();
 
         let send = |app: &App, slot, phase, duration_secs| {
@@ -1860,25 +1866,44 @@ pub(crate) fn setup_chart_gameplay(
                     if !guidance.is_empty() {
                         label.push_str(&format!("\n{guidance}"));
                     }
-                    commands
-                        .entity(entity)
-                        .insert((
-                            Sprite {
-                                color: lane_color(target.string).with_alpha(if event.required {
-                                    0.95
-                                } else {
-                                    0.45
-                                }),
-                                custom_size: Some(Vec2::new(highway.lane_width() * 0.8, 8.0)),
-                                ..default()
-                            },
-                            Transform::from_xyz(x, 300.0, 3.0),
+                    let world_x = highway.world_x(x);
+                    let lane_width = highway.world_lane_width() * 0.8;
+                    let mut target_entity = commands.entity(entity);
+                    target_entity.insert((
+                            Transform::from_xyz(
+                                world_x,
+                                0.0,
+                                highway::target_z(event.start_seconds, 0.0),
+                            ),
+                            Visibility::Inherited,
                             HighwayNote2d {
                                 hit_line_y: highway.hit_y,
                                 top_y: highway.top_y,
                             },
-                        ))
-                        .with_children(|parent| {
+                            HighwayNote3d {
+                                world_x,
+                                hit_z: highway::CHART_WORLD_HIT_Z,
+                                far_z: highway::CHART_WORLD_FAR_Z,
+                            },
+                        ));
+                    if let (Some(meshes), Some(materials)) =
+                        (&mut meshes, &mut materials)
+                    {
+                        target_entity.insert((
+                            Mesh3d(meshes.add(Cuboid::new(lane_width, 0.12, 0.8))),
+                            MeshMaterial3d(materials.add(StandardMaterial {
+                                base_color: lane_color(target.string).with_alpha(if event.required {
+                                    0.95
+                                } else {
+                                    0.45
+                                }),
+                                emissive: lane_color(target.string).into(),
+                                perceptual_roughness: 0.55,
+                                ..default()
+                            })),
+                        ));
+                    }
+                    target_entity.with_children(|parent| {
                             parent.spawn((
                                 Text2d::new(label),
                                 TextFont {
@@ -1933,21 +1958,40 @@ pub(crate) fn setup_chart_gameplay(
                     } else {
                         format!("{}\n{guidance}", target.piece)
                     };
-                    commands
-                        .entity(entity)
-                        .insert((
-                            Sprite {
-                                color: color.with_alpha(if event.required { 0.95 } else { 0.45 }),
-                                custom_size: Some(Vec2::new(width, 8.0)),
-                                ..default()
-                            },
-                            Transform::from_xyz(x, 300.0, 3.0),
+                    let world_x = highway.world_x(x);
+                    let world_width = width * highway::CHART_WORLD_X_SCALE;
+                    let mut target_entity = commands.entity(entity);
+                    target_entity.insert((
+                            Transform::from_xyz(
+                                world_x,
+                                0.0,
+                                highway::target_z(event.start_seconds, 0.0),
+                            ),
+                            Visibility::Inherited,
                             HighwayNote2d {
                                 hit_line_y: highway.hit_y,
                                 top_y: highway.top_y,
                             },
-                        ))
-                        .with_children(|parent| {
+                            HighwayNote3d {
+                                world_x,
+                                hit_z: highway::CHART_WORLD_HIT_Z,
+                                far_z: highway::CHART_WORLD_FAR_Z,
+                            },
+                        ));
+                    if let (Some(meshes), Some(materials)) =
+                        (&mut meshes, &mut materials)
+                    {
+                        target_entity.insert((
+                            Mesh3d(meshes.add(Cuboid::new(world_width, 0.12, 0.8))),
+                            MeshMaterial3d(materials.add(StandardMaterial {
+                                base_color: color.with_alpha(if event.required { 0.95 } else { 0.45 }),
+                                emissive: color.into(),
+                                perceptual_roughness: 0.55,
+                                ..default()
+                            })),
+                        ));
+                    }
+                    target_entity.with_children(|parent| {
                             parent.spawn((
                                 Text2d::new(label),
                                 TextFont {
@@ -2086,9 +2130,9 @@ pub(crate) fn chart_note_motion(
     mut notes: Query<
         (
             &mut Transform,
-            Option<&mut Sprite>,
             Option<&mut TextColor>,
             Option<&HighwayNote2d>,
+            Option<&HighwayNote3d>,
             Option<&VocalNote2d>,
             Option<&ChartNoteTarget>,
             Option<&PercussionNoteTarget>,
@@ -2098,21 +2142,20 @@ pub(crate) fn chart_note_motion(
     >,
 ) {
     let elapsed = time.elapsed_secs() - session.started_at;
-    for (mut transform, sprite, color, highway, vocal_layout, string, drum, vocal) in &mut notes {
-        if let (Some(layout), Some(mut sprite)) = (highway, sprite) {
+    for (mut transform, color, highway, highway_3d, vocal_layout, string, drum, vocal) in &mut notes {
+        if let (Some(_layout), Some(presentation)) = (highway, highway_3d) {
             let target = string
-                .map(|note| (note.start, note.duration, note.matched, 32.0))
-                .or_else(|| drum.map(|note| (note.start, note.duration, note.matched, 60.0)));
-            if let Some((start, duration, matched, default_width)) = target {
-                let head_y = highway::target_y(layout, start, elapsed);
-                let height = duration_sustain_height(layout, duration)
-                    .clamp(8.0, (layout.top_y - head_y).max(8.0));
-                let width = sprite.custom_size.map_or(default_width, |size| size.x);
-                sprite.custom_size = Some(Vec2::new(width, height));
-                transform.translation.y = head_y + height * 0.5;
-                if matched {
-                    sprite.color = Color::srgb(0.3, 1.0, 0.45);
-                }
+                .map(|note| (note.start, note.duration))
+                .or_else(|| drum.map(|note| (note.start, note.duration)));
+            if let Some((start, duration)) = target {
+                let head_z = highway::target_z(start, elapsed);
+                let sustain_depth = ((duration / highway::CHART_LOOKAHEAD_SECONDS)
+                    * (presentation.hit_z - presentation.far_z).abs())
+                    .clamp(0.8, 40.0);
+                transform.translation.x = presentation.world_x;
+                transform.translation.y = 0.0;
+                transform.translation.z = head_z - sustain_depth * 0.5;
+                transform.scale.z = sustain_depth / 0.8;
             }
         }
         if let (Some(layout), Some(note), Some(mut color)) = (vocal_layout, vocal, color) {
@@ -2441,16 +2484,6 @@ pub(crate) fn chart_note_visibility(
             With<VocalNoteTarget>,
         )>,
     >,
-    parents: Query<(&Children, &Sprite), Or<(With<ChartNoteTarget>, With<PercussionNoteTarget>)>>,
-    mut labels: Query<
-        &mut Transform,
-        (
-            With<Text2d>,
-            Without<ChartNoteTarget>,
-            Without<PercussionNoteTarget>,
-            Without<VocalNoteTarget>,
-        ),
-    >,
 ) {
     let elapsed = time.elapsed_secs() - session.started_at;
     for (transform, mut visibility, string, drum, vocal, highway, vocal_layout) in &mut visuals {
@@ -2471,14 +2504,6 @@ pub(crate) fn chart_note_visibility(
         } else {
             Visibility::Hidden
         };
-    }
-    for (children, sprite) in &parents {
-        for child in children.iter() {
-            if let Ok(mut transform) = labels.get_mut(child) {
-                transform.translation.y =
-                    -sprite.custom_size.map_or(8.0, |size| size.y) / 2.0 + 14.0;
-            }
-        }
     }
 }
 
