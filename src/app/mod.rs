@@ -284,7 +284,10 @@ pub(crate) fn run() {
             Update,
             editor_browse_display
                 .run_if(in_state(AppState::Editor))
-                .run_if(not(resource_exists::<EditorDocument>)),
+                // \/ AI_CODE \/
+                .run_if(not(resource_exists::<EditorDocument>))
+                .after(editor_tracks_input),
+                // /\ AI_CODE /\
         )
         .add_systems(
             Update,
