@@ -100,6 +100,13 @@ pub(crate) struct ChartViewport {
     pub(crate) height: f32,
     pub(crate) highway_width: f32,
 }
+
+/// Menu camera settings temporarily replaced while rendering the 3D highway. AI_CODE
+#[derive(Component)]
+pub(crate) struct GameplayMenuCameraSettings {
+    order: isize,
+    clear_color: ClearColorConfig,
+}
 // /\ AI_CODE /\
 
 #[derive(Component)]
@@ -980,6 +987,84 @@ pub(crate) fn cleanup_chart_tuning_setup(
 // \/ AI_CODE \/
 mod tests {
     use super::*;
+
+    /// Leaving gameplay removes its entities and restores the menu camera for both exit paths. AI_CODE
+    #[test]
+    fn gameplay_exit_restores_menu_camera_and_cleans_entities() {
+        for destination in [AppState::Songs, AppState::ChartReview] {
+            let mut app = App::new();
+            app.add_plugins(bevy::state::app::StatesPlugin)
+                .insert_state(AppState::ChartGameplay)
+                .add_message::<InletEvent<NavigationMessage>>()
+                .add_systems(OnEnter(AppState::ChartGameplay), setup_chart_gameplay)
+                .add_systems(
+                    Update,
+                    chart_menu_input.run_if(in_state(AppState::ChartGameplay)),
+                )
+                .add_systems(
+                    OnExit(AppState::ChartGameplay),
+                    (cleanup_chart_entities, restore_gameplay_menu_camera),
+                );
+            app.insert_resource(ChartSession {
+                chart: tuning_test_chart(),
+                started_at: 0.0,
+                tuning_choice: TuningSetupChoice::KeepCurrent,
+                runtime_performance: Err(vec!["presentation test".into()]),
+            });
+            let original_color = Color::srgb(0.1, 0.2, 0.3);
+            let camera = app
+                .world_mut()
+                .spawn((
+                    MenuCamera,
+                    Camera {
+                        order: 3,
+                        clear_color: ClearColorConfig::Custom(original_color),
+                        ..default()
+                    },
+                ))
+                .id();
+            app.update();
+            let gameplay_camera = app.world().get::<Camera>(camera).unwrap();
+            assert_eq!(gameplay_camera.order, 10);
+            assert!(matches!(gameplay_camera.clear_color, ClearColorConfig::None));
+            let gameplay_entities: Vec<Entity> = app
+                .world_mut()
+                .query_filtered::<Entity, With<ChartEntity>>()
+                .iter(app.world())
+                .collect();
+            assert!(!gameplay_entities.is_empty());
+            if destination == AppState::Songs {
+                app.world_mut().write_message(InletEvent {
+                    player: 0,
+                    kind: NavigationMessage::Back,
+                    data: inlet::TriggerValue::Pressed(true),
+                    duration: std::time::Duration::ZERO,
+                });
+                app.update();
+            } else {
+                app.world_mut()
+                    .resource_mut::<NextState<AppState>>()
+                    .set(destination.clone());
+            }
+            app.update();
+            assert_eq!(app.world().resource::<State<AppState>>().get(), &destination);
+            assert!(
+                gameplay_entities
+                    .iter()
+                    .all(|entity| app.world().get_entity(*entity).is_err())
+            );
+            let menu_camera = app.world().get::<Camera>(camera).unwrap();
+            assert_eq!(menu_camera.order, 3);
+            assert!(
+                matches!(menu_camera.clear_color, ClearColorConfig::Custom(color) if color == original_color)
+            );
+            assert!(
+                app.world()
+                    .get::<GameplayMenuCameraSettings>(camera)
+                    .is_none()
+            );
+        }
+    }
 
     /// A released sustain remains drawn until its entire scheduled length has passed. AI_CODE
     #[test]
@@ -1993,7 +2078,7 @@ pub(crate) fn setup_chart_gameplay(
     windows: Query<&Window>,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
-    mut menu_cameras: Query<&mut Camera, With<MenuCamera>>,
+    mut menu_cameras: Query<(Entity, &mut Camera), With<MenuCamera>>,
 ) {
     // \/ AI_CODE \/ 
     if let Ok(window) = windows.single() {
@@ -2007,7 +2092,11 @@ pub(crate) fn setup_chart_gameplay(
     }
     // /\ AI_CODE /\
     // \/ AI_CODE \/ 
-    if let Ok(mut camera) = menu_cameras.single_mut() {
+    if let Ok((entity, mut camera)) = menu_cameras.single_mut() {
+        commands.entity(entity).insert(GameplayMenuCameraSettings {
+            order: camera.order,
+            clear_color: camera.clear_color,
+        });
         camera.order = 10;
         camera.clear_color = ClearColorConfig::None;
     }
@@ -2912,6 +3001,20 @@ pub(crate) fn cleanup_chart_entities(
     }
     commands.remove_resource::<ChartViewport>();
 }
+
+// \/ AI_CODE \/
+/// Restore the menu camera's original frame clearing and render order after gameplay. AI_CODE
+pub(crate) fn restore_gameplay_menu_camera(
+    mut commands: Commands,
+    mut cameras: Query<(Entity, &mut Camera, &GameplayMenuCameraSettings), With<MenuCamera>>,
+) {
+    for (entity, mut camera, settings) in &mut cameras {
+        camera.order = settings.order;
+        camera.clear_color = settings.clear_color;
+        commands.entity(entity).remove::<GameplayMenuCameraSettings>();
+    }
+}
+// /\ AI_CODE /\
 
 // \/ AI_CODE \/ 
 /// Update gameplay viewport state after a window resize without changing the song clock. AI_CODE

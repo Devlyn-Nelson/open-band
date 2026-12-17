@@ -232,7 +232,10 @@ pub(crate) fn run() {
                 .after(chart_note_visibility)
                 .run_if(in_state(AppState::ChartGameplay)),
         )
-        .add_systems(OnExit(AppState::ChartGameplay), cleanup_chart_entities)
+        .add_systems(
+            OnExit(AppState::ChartGameplay),
+            (cleanup_chart_entities, restore_gameplay_menu_camera),
+        )
         .add_systems(OnEnter(AppState::ChartReview), setup_chart_review)
         .add_systems(
             Update,
