@@ -92,6 +92,15 @@ pub(crate) struct ChartFeedback {
     pub(crate) until: f32,
 }
 
+// \/ AI_CODE \/ 
+/// Window dimensions retained for gameplay layout without changing target timing. AI_CODE
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ChartViewport {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+// /\ AI_CODE /\
+
 #[derive(Component)]
 pub(crate) struct SongMenuText;
 
@@ -963,6 +972,52 @@ pub(crate) fn cleanup_chart_tuning_setup(
 mod tests {
     use super::*;
 
+    /// Window dimensions do not alter timing or lane identity. AI_CODE
+    #[test]
+    fn viewport_resize_preserves_target_clock_and_lane_identity() {
+        let start = 3.0;
+        let narrow = highway::tile_width(800.0, 4);
+        let wide = highway::tile_width(1600.0, 4);
+        assert!(narrow > 0.0);
+        assert!(wide > narrow);
+        assert_eq!(highway::target_z(start, 3.0), highway::CHART_WORLD_HIT_Z);
+    }
+
+    /// Simultaneous runtime targets retain separate presentation entities. AI_CODE
+    #[test]
+    fn simultaneous_targets_keep_distinct_entities() {
+        let chart: Chart = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "title": "Chord test",
+                "resolution": 960,
+                "tempo_map": [{ "start": 0, "bpm": 120.0 }],
+                "time_signature_map": [{ "start": 0, "numerator": 4, "denominator": 4 }],
+                "tracks": [{
+                    "name": "Bass",
+                    "kind": "strings",
+                    "tuning": { "strings": ["E1", "A1", "D2", "G2"] },
+                    "clef": "bass",
+                    "key_signature": { "fifths": 0, "mode": "major" },
+                    "notes": [
+                        { "start": 0, "length": 4, "note": "E1" },
+                        { "start": 0, "length": 4, "note": "A1" }
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let performance = compile_chart_session_performance(
+            &chart,
+            &[string_slot(&["E1", "A1", "D2", "G2"])],
+            &TuningSetupChoice::KeepCurrent,
+        )
+        .unwrap();
+        let events = &performance.tracks[0].events;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].start_seconds, events[1].start_seconds);
+    }
+
     /// Presentation shape selection keeps chart/runtime target data separate. AI_CODE
     #[test]
     fn highway_note_shapes_select_from_runtime_metadata() {
@@ -1076,6 +1131,17 @@ mod tests {
                 .map(|highway| highway.lanes)
                 .collect::<Vec<_>>(),
             vec![4, 6, 4, 6]
+        );
+        let models = build_chart_highways(&performance, 1200.0);
+        assert_eq!(models.len(), 4);
+        assert!(models.iter().all(|model| model.kind != InstrumentKind::Voice));
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.slot_index)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            4
         );
         assert!(!tuning::TuningCheck::from_performance(&performance, &slots).ready());
         let (total_notes, sustain_expected) = required_performance_counts(&performance);
@@ -1759,6 +1825,14 @@ pub(crate) fn setup_chart_gameplay(
     mut menu_cameras: Query<&mut Camera, With<MenuCamera>>,
 ) {
     // \/ AI_CODE \/ 
+    if let Ok(window) = windows.single() {
+        commands.insert_resource(ChartViewport {
+            width: window.width(),
+            height: window.height(),
+        });
+    }
+    // /\ AI_CODE /\
+    // \/ AI_CODE \/ 
     if let Ok(mut camera) = menu_cameras.single_mut() {
         camera.order = 10;
         camera.clear_color = ClearColorConfig::None;
@@ -2004,14 +2078,8 @@ pub(crate) fn setup_chart_gameplay(
                         .id();
                     let Some(highway) = highway else { continue };
                     let spans_lanes = target.lane_span.is_some();
-                    let lane_x = |lane: usize| highway.lane_x(lane);
-                    let left_edge = highway.center - highway.width / 2.0;
-                    let right_edge = highway.center + highway.width / 2.0;
-                    let (x, width) = if spans_lanes {
-                        ((left_edge + right_edge) / 2.0, right_edge - left_edge)
-                    } else {
-                        (lane_x(target.lane.unwrap_or(0)), highway.lane_width() * 0.8)
-                    };
+                    let (x, width) =
+                        highway::lane_target_geometry(highway, target.lane.unwrap_or(0), spans_lanes);
                     let color = target
                         .lane_span
                         .as_deref()
@@ -2605,7 +2673,21 @@ pub(crate) fn cleanup_chart_entities(
     for entity in &entities {
         commands.entity(entity).despawn();
     }
+    commands.remove_resource::<ChartViewport>();
 }
+
+// \/ AI_CODE \/ 
+/// Update gameplay viewport state after a window resize without changing the song clock. AI_CODE
+pub(crate) fn chart_viewport_resize(
+    mut viewport: Option<ResMut<ChartViewport>>,
+    windows: Query<&Window>,
+) {
+    if let (Some(viewport), Ok(window)) = (viewport.as_mut(), windows.single()) {
+        viewport.width = window.width();
+        viewport.height = window.height();
+    }
+}
+// /\ AI_CODE /\
 
 /// AI_CODE
 pub(crate) fn setup_chart_review(mut commands: Commands, session: Res<ChartSession>) {

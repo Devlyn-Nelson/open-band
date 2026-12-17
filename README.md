@@ -155,11 +155,14 @@ and hi-hat targets use flattened cymbal meshes, kick/lane-span targets use full-
 bars, and unrecognized symbols use a deterministic generic block. Optional targets are
 marked by text rather than relying on color alone. The existing 2D HUD and vocal strips remain
 separate; targets map to the fixed
-hit line. Every string target shows its
+hit line. Active highways are framed and tiled into separate play areas, with crowded
+lineups using additional rows so lane labels stay within their own bounds. Every string target shows its
 fret number, including open-string `0`; lanes use the bound instrument's actual
 string count. Drum lanes use the bound kit, with full-width kick bars. Two separate
 horizontal vocal strips show pitch targets, duration bars, and lyric prompts. Parts
 share available screen width; crowded lineups use two highway rows with fixed lane
+geometry. Gameplay window dimensions are tracked independently of the song clock and lane identity;
+resizing does not alter target timing or lane assignment.
 geometry for the song. Hits, misses, sustain results, and the review use compiled
 runtime targets and their selected input slots, not track display names. Scoring
 continues independently of whether a target is currently visible on its highway.

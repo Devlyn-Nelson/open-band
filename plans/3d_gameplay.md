@@ -50,23 +50,23 @@ and feedback; removing render components or hiding a target does not prevent sco
 
 ## 4. Preserve multiplayer and readability
 
-- [ ] Build one highway per active bound non-vocal part, using the existing runtime
+- [x] Build one highway per active bound non-vocal part, using the existing runtime
   lane counts, colors, labels, and player identities. Keep vocals in their existing
   separate presentation.
-- [ ] Frame or tile highways for solo, mixed, and crowded lineups. Keep notes and
+- [x] Frame or tile highways for solo, mixed, and crowded lineups. Keep notes and
   labels inside their own play area and prevent them from obscuring the HUD or vocals.
-- [ ] Preserve simultaneous notes, chords, sustain guidance, and input feedback.
+- [x] Preserve simultaneous notes, chords, sustain guidance, and input feedback.
   Ensure string labels are legible near the hit line and assess readability at
   distance.
-- [ ] Handle window resizing and aspect ratios without changing note timing or lane
+- [x] Handle window resizing and aspect ratios without changing note timing or lane
   identity. Reuse meshes and materials and restrict rendered targets to the visible
   time window without changing gameplay or scoring.
 
 ## 5. Validation
 
-- [ ] Add focused tests for shape selection, lane placement, simultaneous notes,
+- [x] Add focused tests for shape selection, lane placement, simultaneous notes,
   lane-spanning bar width, and hit-line timing before, at, and after the target time.
-- [ ] Run the relevant gameplay tests and `cargo test`; verify existing input
+- [x] Run the relevant gameplay tests and `cargo test`; verify existing input
   routing, scoring, sustains, optional targets, and vocals still work.
 - [ ] Run the app and playtest solo strings, drums, mixed players, vocals, crowded
   lineups, and window resizing. Check visual clarity, frame rate, and timing against

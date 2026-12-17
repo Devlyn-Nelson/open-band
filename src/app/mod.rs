@@ -214,6 +214,7 @@ pub(crate) fn run() {
                 chart_menu_input,
                 chart_note_motion,
                 chart_feedback_display,
+                chart_viewport_resize,
             )
                 .chain()
                 .run_if(in_state(AppState::ChartGameplay)),

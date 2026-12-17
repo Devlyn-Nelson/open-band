@@ -36,6 +36,13 @@ impl Highway {
     pub fn world_lane_width(&self) -> f32 {
         self.lane_width() * CHART_WORLD_X_SCALE
     }
+
+    /// Test whether a lane or label remains inside this highway's play area. AI_CODE
+    pub fn contains_x(&self, x: f32) -> bool {
+        let left = self.center - self.width / 2.0;
+        let right = self.center + self.width / 2.0;
+        x >= left && x <= right
+    }
 }
 
 /// Derive a highway head position from the shared song clock. AI_CODE
@@ -50,6 +57,35 @@ pub(super) fn target_z(scheduled_at: f32, elapsed: f32) -> f32 {
     CHART_WORLD_HIT_Z
         + (CHART_WORLD_FAR_Z - CHART_WORLD_HIT_Z)
             * ((scheduled_at - elapsed) / CHART_LOOKAHEAD_SECONDS).clamp(-1.0, 1.0)
+}
+
+/// Return stable lane identity and screen width independently of the 3D mesh. AI_CODE
+pub(super) fn lane_target_geometry(
+    highway: &Highway,
+    lane: usize,
+    lane_span: bool,
+) -> (f32, f32) {
+    if lane_span {
+        (
+            highway.center,
+            highway.width,
+        )
+    } else {
+        (
+            highway.lane_x(lane),
+            highway.lane_width() * 0.8,
+        )
+    }
+}
+
+/// Window-safe spacing for a highway tile; timing and lane identity remain unchanged. AI_CODE
+pub(super) fn tile_width(viewport_width: f32, tile_count: usize) -> f32 {
+    if tile_count == 0 {
+        return 0.0;
+    }
+    let available = viewport_width.max(160.0);
+    let tile_count = tile_count as f32;
+    ((available - (tile_count - 1.0) * 20.0) / tile_count).max(160.0)
 }
 
 /// Build lanes from runtime bindings, not authored defaults or instrument names. AI_CODE
@@ -97,6 +133,20 @@ pub(super) fn spawn(
             Transform::from_xyz(center_x, -0.5, center_z),
             ChartEntity,
         ));
+        for side in [-1.0_f32, 1.0] {
+            let rail_x = center_x + side * width * 0.5;
+            commands.spawn((
+                Mesh3d(meshes.add(Cuboid::new(0.08, 0.14, depth))),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.16, 0.18, 0.22),
+                    emissive: Color::srgb(0.02, 0.03, 0.05).into(),
+                    perceptual_roughness: 0.7,
+                    ..default()
+                })),
+                Transform::from_xyz(rail_x, -0.38, center_z),
+                ChartEntity,
+            ));
+        }
     }
 
     commands.spawn((
@@ -252,6 +302,26 @@ pub(super) fn layout(parts: &[(usize, usize)], available_width: f32) -> Vec<High
 mod tests {
     use super::*;
 
+    /// Lane placement and lane-spanning bar width remain stable at hit-line time. AI_CODE
+    #[test]
+    fn lane_and_bar_geometry_are_stable() {
+        let highway = Highway {
+            track_index: 0,
+            lanes: 4,
+            center: 100.0,
+            width: 400.0,
+            hit_y: -250.0,
+            top_y: 170.0,
+        };
+        let (lane_x, lane_width) = lane_target_geometry(&highway, 2, false);
+        assert_eq!(lane_x, 150.0);
+        assert_eq!(lane_width, 80.0);
+        let (bar_x, bar_width) = lane_target_geometry(&highway, 0, true);
+        assert_eq!(bar_x, 100.0);
+        assert_eq!(bar_width, 400.0);
+        assert_eq!(tile_width(1200.0, 4), 285.0);
+    }
+
     /// Three-second lookahead places heads at far, hit, and past-hit positions. AI_CODE
     #[test]
     fn target_hit_line_timing() {
@@ -281,6 +351,9 @@ mod tests {
                 assert!(highway.lane_x(0) >= -600.0);
                 assert!(highway.lane_x(lanes - 1) <= 600.0);
                 assert!(highway.lane_width() >= 36.0);
+                for lane in 0..lanes {
+                    assert!(highway.contains_x(highway.lane_x(lane)));
+                }
             }
         }
         let crowded = layout(&[(0, 7), (1, 7), (2, 7), (3, 6)], 900.0);
