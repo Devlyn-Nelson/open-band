@@ -2,6 +2,15 @@
 name = "open-band"
 version = "0.1.0"
 edition = "2024"
+default-run = "open-band"
+
+[features]
+developer-tools = []
+
+[[bin]]
+name = "detector-export"
+path = "src/bin/detector-export.rs"
+required-features = ["developer-tools"]
 
 [dependencies]
 bevy = { version = "0.20", features = ["wav"] }

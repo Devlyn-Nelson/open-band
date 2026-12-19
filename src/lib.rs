@@ -16,6 +16,11 @@ mod performance;
 mod screens;
 mod settings;
 
+// \/ AI_CODE \/
+#[cfg(feature = "developer-tools")]
+pub mod detector_export;
+// /\ AI_CODE /\
+
 use app::*;
 use audio::*;
 use input::*;

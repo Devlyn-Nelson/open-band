@@ -1,5 +1,13 @@
 ## Score-to-Performance Compilation
 
+### Known gameplay bug
+
+- [ ] In the Iron Man chart, some notes in the third bar (the second bar with
+  notes) appear in the wrong gameplay string lanes even though their authored
+  string assignments display correctly in the editor. Reproduce against the
+  authored chart and trace the score-to-runtime-to-highway mapping; the affected
+  notes and cause have not yet been confirmed.
+
 Depends on the score-centric Part A schema. This part creates a runtime-specific model;
 gameplay systems do not read authored score JSON directly.
 

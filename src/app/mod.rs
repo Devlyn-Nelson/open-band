@@ -73,6 +73,9 @@ pub(crate) fn run() {
         .add_systems(Update, update_debug_keyboard)
         // /\ AI_CODE /\
         .init_resource::<RecordingMenu>()
+        // \/ AI_CODE \/
+        .init_resource::<GameplayRecordingChoice>()
+        // /\ AI_CODE /\
         .insert_resource(Calibration {
             selected: 0,
             level: 0.0,
@@ -191,7 +194,7 @@ pub(crate) fn run() {
             cleanup_chart_tuning_setup,
         )
         // /\ AI_CODE /\
-        .add_systems(OnEnter(AppState::ChartCountdown), setup_chart_countdown)
+        .add_systems(OnEnter(AppState::ChartCountdown), (setup_chart_countdown, start_gameplay_take))
         .add_systems(
             OnEnter(AppState::ChartTuningCheck),
             setup_chart_tuning_check,
@@ -234,8 +237,11 @@ pub(crate) fn run() {
         )
         .add_systems(
             OnExit(AppState::ChartGameplay),
-            (cleanup_chart_entities, restore_gameplay_menu_camera),
+            (cleanup_chart_entities, restore_gameplay_menu_camera, stop_gameplay_take),
         )
+        // \/ AI_CODE \/
+        .add_systems(OnEnter(AppState::ChartReview), stop_gameplay_take)
+        // /\ AI_CODE /\
         .add_systems(OnEnter(AppState::ChartReview), setup_chart_review)
         .add_systems(
             Update,

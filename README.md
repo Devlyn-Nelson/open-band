@@ -127,6 +127,30 @@ Songs opens the chart browser. Select a chart with `Up` / `Down` and press `Ente
 The prototype supports up to three string instruments, one MIDI drum kit, and two
 microphone vocalists. Configure their devices in Input Setup first.
 
+Press `R` on the Songs screen to opt in to recording the bound audio inputs for the
+next song. Recording starts during the count-in and stops when gameplay ends or is
+exited; the choice resets for each song. Detection remains active while recording.
+The review and Songs screens show the take location or a recording error.
+
+Each take in `recordings/takes/` contains a separate mono 32-bit float WAV at each
+bound audio input's original sample rate, plus `take.json` with the chart snapshot,
+bindings, input configuration, callback timing, and capture status. The debug
+keyboard source is identified as synthetic. Open an individual WAV in the developer
+annotation tool below. MIDI inputs are not recorded yet; a take with bound MIDI is
+marked incomplete. Dropped callback blocks, device errors, missing audio, and missing
+stop boundaries also mark a take incomplete, with details in `take.json`.
+
+Gameplay audio is forwarded through a separate bounded recording queue and writer,
+so detector queue backlogs do not remove samples from the take. If the recording
+queue itself overflows, the take is marked incomplete; live detection can still lag
+or drop frames independently.
+
+The saved timing is based on callback arrival and an estimated song clock anchor,
+not hardware capture timestamps. It does not account for device latency, scheduling,
+or game-clock changes, and cannot yet guarantee alignment between inputs and the
+chart. Loss counting begins when the worker accepts the request. Recording is not
+available in WAV replay mode (`BAND_HERO_RECORDING`).
+
 Multi-part songs open the Players screen for explicit
 assignments: `Up` / `Down` selects a part, `Left` / `Right` cycles its input, and
 `Enter` confirms. Leave unwanted parts set to `Not playing`; only selected parts
@@ -146,7 +170,9 @@ open-string tuning check in its configured tuning. Play each displayed string in
 order, one at a time, holding its pitch within 15 cents for at least 0.6 seconds.
 The check identifies the input, string, target note, and measured cents. Debug
 keyboard instruments are software-only and skip physical tuning verification.
-All checks must pass before the five-second count-in begins; `Esc` returns to Songs.
+When readings are unreliable, `Enter` continues to the five-second count-in without
+verifying tuning; use an external tuner first. `Esc` returns to Songs. Skipping the
+check does not improve detection or mark the strings as verified.
 
 Gameplay uses perspective 3D string and drum runways with bottom hit receptors,
 similar to Guitar Hero and Clone Hero. The 3D targets use a three-second lookahead,
@@ -184,6 +210,41 @@ disarm audio inputs, then select `START RECORDING`; press `Enter` on that row ag
 stop. Active recordings are mixed to a timestamped mono 16-bit WAV in `recordings/`.
 MIDI percussion slots are shown but cannot be armed because they provide note events,
 not an audio waveform. Leaving the Recorder screen stops and finalizes an active file.
+
+### Developer Audio Annotation
+
+The local developer tool in `tools/annotation.html` opens existing WAV files for
+waveform inspection, playback, zooming, and manually labeled note onsets, pitches,
+optional endings, and uncertainty. Save annotations as a separate JSON download;
+reopen the WAV and annotation JSON to continue editing. The original WAV is not changed.
+
+To overlay detector output, generate a report and open it in the annotation tool:
+
+```bash
+cargo run --features developer-tools --bin detector-export -- tests/recordings/open-a.wav bass > /tmp/open-a-detector.json
+```
+
+Choose `bass` (standard four-string tuning and per-string profile), `guitar`
+(polyphonic profile), or `voice`. The exporter downmixes channels and uses the WAV's
+sample rate. Orange markers indicate when a detector event was emitted during offline
+sample-by-sample analysis, not the physical attack time or exact live callback timing.
+Annotations remain independent of detector guesses. Filename and duration checks
+help catch mismatches but do not prove that two WAV files have identical contents.
+
+The comparison section matches manually marked certain notes one-to-one with detector
+start events within the selected emission-delay and pitch windows. It reports precision,
+recall, misses, unmatched starts, mean emission delay, and mean absolute pitch error.
+Uncertain notes are excluded from recall; unmatched starts in their onset-to-end interval
+(extended by the matching window) are excluded from precision. Matches to certain notes
+take precedence. Confirm annotation coverage only after labeling the entire recording;
+otherwise results are provisional. Export comparison saves the thresholds, labels,
+detector events, and assignments together in a separate JSON file.
+
+The matching maximizes the number of matches, with nearby candidates preferred, but
+does not globally minimize timing or pitch error. Results depend on the chosen windows
+and label quality; they do not automatically classify octave errors, silence, or ringing.
+Offline emission delay is not hardware or end-to-end gameplay latency. MIDI capture,
+verified gameplay timing, and chart timing references are not yet available.
 
 ### Chart Editor
 

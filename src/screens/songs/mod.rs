@@ -21,6 +21,16 @@ pub(crate) struct SongMenuSelection {
     // /\ AI_CODE /\
 }
 
+// \/ AI_CODE \/
+/// A per-song recording choice and the status of the current chart session. AI_CODE
+#[derive(Resource, Default)]
+pub(crate) struct GameplayRecordingChoice {
+    enabled: bool,
+    requested_for_session: bool,
+    stop_sent: bool,
+}
+// /\ AI_CODE /\
+
 /// AI_CODE
 #[derive(Resource)]
 pub(crate) struct ChartSession {
@@ -789,7 +799,16 @@ pub(crate) fn song_menu_input(
     selection: Res<DeviceSelection>,
     // /\ AI_CODE /\
     menu_mouse: Query<&MenuMouse, With<SongMenuText>>,
+    // \/ AI_CODE \/
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut recording: ResMut<GameplayRecordingChoice>,
+    // /\ AI_CODE /\
 ) {
+    // \/ AI_CODE \/
+    if keyboard.just_pressed(KeyCode::KeyR) {
+        recording.enabled = !recording.enabled;
+    }
+    // /\ AI_CODE /\
     for event in nav_events.read() {
         match event.kind {
             NavigationMessage::Select => {
@@ -831,6 +850,10 @@ pub(crate) fn song_menu_input(
 pub(crate) fn song_menu_display(
     menu: Res<SongMenuSelection>,
     mut text: Query<&mut Text, With<SongMenuText>>,
+    // \/ AI_CODE \/
+    recording: Res<GameplayRecordingChoice>,
+    stream: Res<InstrumentStream>,
+    // /\ AI_CODE /\
 ) {
     let Ok(mut text) = text.single_mut() else {
         return;
@@ -860,11 +883,87 @@ pub(crate) fn song_menu_display(
         .map(|notice| format!("\n\n{notice}"))
         .unwrap_or_default();
     *text = Text::new(format!(
-        "OPEN BAND  //  SONGS\n\n{entries}\n\nUp/Down: select     Enter: play     Esc: home\n\nNote display: {:?}{notice}",
-        CHART_NOTE_DISPLAY
+        "OPEN BAND  //  SONGS\n\n{entries}\n\nUp/Down: select     Enter: play     Esc: home\nR: record bound audio for next song: {}\n{}\nNote display: {:?}{notice}",
+        if recording.enabled { "ON" } else { "OFF" }, recording_status_text(&stream.recording_status.get()), CHART_NOTE_DISPLAY
     ));
     // /\ AI_CODE /\
 }
+
+// \/ AI_CODE \/
+/// Present recorder state without hiding incomplete takes or write errors. AI_CODE
+fn recording_status_text(status: &RecordingStatus) -> String {
+    match status {
+        RecordingStatus::Inactive(Some(path)) => format!("Last recording saved: {path}"),
+        RecordingStatus::Inactive(None) => String::new(),
+        RecordingStatus::Starting => "Recording: starting".into(),
+        RecordingStatus::Active(path) => format!("Recording: {path}"),
+        RecordingStatus::Stopping(_) => "Recording: finalizing".into(),
+        RecordingStatus::Error(error) => format!("Recording error: {error}"),
+    }
+}
+
+/// Request the bound audio inputs when the countdown begins. AI_CODE
+pub(crate) fn start_gameplay_take(
+    mut choice: ResMut<GameplayRecordingChoice>,
+    session: Res<ChartSession>,
+    selection: Res<DeviceSelection>,
+    stream: Res<InstrumentStream>,
+    time: Res<Time>,
+) {
+    choice.requested_for_session = choice.enabled;
+    choice.enabled = false;
+    choice.stop_sent = false;
+    if !choice.requested_for_session { return; }
+    let Some(report) = session.runtime_performance.as_ref().ok().and_then(|performance| performance.binding_report.as_ref()) else {
+        stream.recording_status.set(RecordingStatus::Error("Cannot record: chart bindings are unavailable".into()));
+        return;
+    };
+    let mut audio_slots = Vec::new();
+    let mut midi_slots = Vec::new();
+    let bindings = report.bindings.iter().map(|binding| {
+        if let Some(slot) = selection.slots.get(binding.slot_index) {
+            let list = if slot.kind == InstrumentKind::Percussion { &mut midi_slots } else { &mut audio_slots };
+            if !list.contains(&binding.slot_index) { list.push(binding.slot_index); }
+        }
+        serde_json::json!({"track_index": binding.track_index, "slot_index": binding.slot_index, "runtime_tuning": binding.runtime_tuning, "runtime_kit": binding.runtime_kit})
+    }).collect::<Vec<_>>();
+    if audio_slots.is_empty() {
+        stream.recording_status.set(RecordingStatus::Error("No bound audio inputs to record; MIDI capture is not supported yet".into()));
+        return;
+    }
+    let now = std::time::Instant::now();
+    let remaining = session.started_at - time.elapsed_secs();
+    let offset = std::time::Duration::from_secs_f32(remaining.abs());
+    let song_start = if remaining >= 0.0 { now.checked_add(offset) } else { now.checked_sub(offset) }.unwrap_or(now);
+    let request = TakeRequest {
+        slots: audio_slots,
+        omitted_midi_slots: midi_slots,
+        chart: serde_json::to_value(&session.chart).expect("chart serializes"),
+        bindings: serde_json::Value::Array(bindings),
+        requested_at: now,
+        song_start,
+    };
+    stream.recording_status.set(RecordingStatus::Starting);
+    if let Err(error) = stream.recording_commands.send(RecordingCommand::StartTake(request)) {
+        stream.recording_status.set(RecordingStatus::Error(format!("Could not start gameplay take: {error}")));
+    }
+}
+
+/// Stop the requested take on normal completion, abort, or countdown failure. AI_CODE
+pub(crate) fn stop_gameplay_take(mut choice: ResMut<GameplayRecordingChoice>, stream: Res<InstrumentStream>) {
+    if !choice.requested_for_session || choice.stop_sent { return; }
+    if let Err(error) = stream.recording_commands.send(RecordingCommand::StopTake(std::time::Instant::now())) {
+        stream.recording_status.set(RecordingStatus::Error(format!("Could not stop gameplay take: {error}")));
+        return;
+    }
+    choice.stop_sent = true;
+    match stream.recording_status.get() {
+        RecordingStatus::Active(path) => stream.recording_status.set(RecordingStatus::Stopping(Some(path))),
+        RecordingStatus::Starting => stream.recording_status.set(RecordingStatus::Stopping(None)),
+        _ => {}
+    }
+}
+// /\ AI_CODE /\
 
 // \/ AI_CODE \/
 /// Spawn the optional tuning setup menu.
@@ -1333,6 +1432,46 @@ mod tests {
                 strings: tuning.iter().map(|note| (*note).into()).collect(),
             }),
             ..InstrumentSlot::default_for(InstrumentKind::Strings)
+        }
+    }
+
+    /// Recording is opt-in per song and starts and stops only the bound audio slot. AI_CODE
+    #[test]
+    fn gameplay_take_choice_sends_bound_start_and_stop() {
+        for enabled in [false, true] {
+            let chart = tuning_test_chart();
+            let slots = vec![string_slot(&["E1", "A1", "D2", "G2"])];
+            let performance = compile_chart_session_with_bindings(&chart, &slots, &TuningSetupChoice::KeepCurrent, &[]).unwrap();
+            let (sender, commands) = std::sync::mpsc::channel();
+            let mut stream = InstrumentStream::test_stub();
+            stream.recording_commands = sender;
+            let mut app = App::new();
+            app.insert_resource(Time::<()>::default());
+            app.insert_resource(GameplayRecordingChoice { enabled, requested_for_session: false, stop_sent: false });
+            app.insert_resource(DeviceSelection { audio_devices: vec![], string_devices: vec![], midi_devices: vec![], tuning_library: vec![], kit_library: vec![], slots, focus: 0 });
+            app.insert_resource(ChartSession { chart, started_at: 5.0, tuning_choice: TuningSetupChoice::KeepCurrent, runtime_performance: Ok(performance) });
+            app.insert_resource(stream);
+            app.add_systems(Update, (start_gameplay_take, stop_gameplay_take).chain());
+            app.update();
+            assert!(!app.world().resource::<GameplayRecordingChoice>().enabled);
+            if enabled {
+                match commands.try_recv().unwrap() {
+                    RecordingCommand::StartTake(request) => {
+                        assert_eq!(request.slots, vec![0]);
+                        assert!(request.omitted_midi_slots.is_empty());
+                        assert_eq!(request.bindings[0]["track_index"], 0);
+                        assert_eq!(request.bindings[0]["slot_index"], 0);
+                        assert!(request.song_start > request.requested_at);
+                    }
+                    _ => panic!("expected a gameplay take request"),
+                }
+                assert!(matches!(commands.try_recv().unwrap(), RecordingCommand::StopTake(_)));
+                use bevy::ecs::system::RunSystemOnce;
+                app.world_mut().run_system_once(stop_gameplay_take).unwrap();
+                assert!(commands.try_recv().is_err());
+            } else {
+                assert!(commands.try_recv().is_err());
+            }
         }
     }
 
@@ -3067,6 +3206,10 @@ pub(crate) fn chart_review_display(
     stats: Res<ChartStats>,
     session: Res<ChartSession>,
     mut text: Query<&mut Text, With<ChartReviewText>>,
+    // \/ AI_CODE \/
+    recording: Res<GameplayRecordingChoice>,
+    stream: Res<InstrumentStream>,
+    // /\ AI_CODE /\
 ) {
     let Ok(mut text) = text.single_mut() else {
         return;
@@ -3113,8 +3256,8 @@ pub(crate) fn chart_review_display(
         Err(errors) => format!("RUNTIME PLAN ERROR: {}", errors.join("; ")),
     };
     *text = Text::new(format!(
-        "OPEN BAND  //  SONG REVIEW\n\n{}\nTUNING SETUP: {tuning_setup}\n{runtime_status}\n\nCORRECT HITS  {:>3} / {:<3}\nSUSTAIN SUCCESS {:>5.1}%\nAVG ATTACK OFFSET {:>+6.1} ms\n\nEnter: songs     Esc: home",
-        session.chart.title, stats.correct_hits, stats.total_notes, sustain_percent, average_offset,
+        "OPEN BAND  //  SONG REVIEW\n\n{}\nTUNING SETUP: {tuning_setup}\n{runtime_status}\n\nCORRECT HITS  {:>3} / {:<3}\nSUSTAIN SUCCESS {:>5.1}%\nAVG ATTACK OFFSET {:>+6.1} ms\n{}\n\nEnter: songs     Esc: home",
+        session.chart.title, stats.correct_hits, stats.total_notes, sustain_percent, average_offset, if recording.requested_for_session { recording_status_text(&stream.recording_status.get()) } else { String::new() },
     ));
     // /\ AI_CODE /\
 }

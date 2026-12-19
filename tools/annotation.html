@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Band | Annotation</title>
+<style>
+  :root { color-scheme: light; font-family: "Trebuchet MS", sans-serif; color: #20292b; background: #e9eeeb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: repeating-linear-gradient(90deg, transparent 0 79px, #dce4df 80px); }
+  header { background: #203d3a; color: #fff; padding: 18px max(20px, calc((100% - 1300px)/2)); }
+  header h1 { font-family: Georgia, serif; font-size: 24px; margin: 0; font-weight: normal; }
+  header span { color: #b7d9d0; font: 12px "Trebuchet MS", sans-serif; margin-left: 12px; }
+  main { max-width: 1340px; margin: auto; padding: 20px; }
+  .bar, .controls, .form, .transport { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+  .bar { padding-bottom: 16px; border-bottom: 1px solid #bbc9c1; }
+  label { display: grid; gap: 5px; font-size: 12px; font-weight: bold; color: #475b57; }
+  input, select, button { font: inherit; }
+  input:not([type=file]):not([type=range]), select { min-width: 0; padding: 7px; border: 1px solid #aebdb6; background: white; border-radius: 3px; }
+  input[type=file] { max-width: 230px; font-size: 12px; }
+  button { border: 0; border-radius: 3px; background: #27645b; color: white; padding: 8px 12px; cursor: pointer; }
+  button.secondary { background: #e1e9e4; color: #243f39; border: 1px solid #aebdb6; }
+  button:disabled { opacity: .45; cursor: default; }
+  h2 { font-size: 16px; margin: 24px 0 12px; }
+  #status { min-height: 22px; color: #775125; font-size: 13px; margin: 12px 0; }
+  .wave { background: #172927; border: 1px solid #3b5a53; }
+  canvas { display: block; width: 100%; height: 230px; cursor: crosshair; }
+  .legend { color: #d6e5de; font-size: 12px; padding: 0 12px 10px; }
+  .legend b { color: #eead62; } .legend i { color: #77cfbe; font-style: normal; }
+  .controls { margin-top: 12px; align-items: center; }
+  .controls label { display: flex; align-items: center; } .scroll { flex: 1; min-width: 150px; }
+  .scroll input { width: 100%; } audio { width: min(100%, 440px); height: 38px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 0.8fr); gap: 28px; }
+  .layout > section { min-width: 0; }
+  .form { padding: 14px; background: #dce7df; border-left: 3px solid #27645b; }
+  .form input { width: 115px; } .form select { width: 135px; }
+  .comparison { margin-top: 20px; padding: 14px; border-left: 3px solid #bc7c34; background: #e1e9e4; }
+  .comparison h2 { margin: 0 0 12px; }
+  .comparison .form { padding: 0; border: 0; background: transparent; }
+  .comparison .coverage { display: flex; align-items: center; gap: 6px; min-height: 34px; }
+  .comparison input { width: 105px; }
+  #metrics { margin: 12px 0 0; font-size: 13px; line-height: 1.6; }
+  .table-wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+  th, td { padding: 9px 7px; border-bottom: 1px solid #c6d3cb; white-space: nowrap; }
+  th { color: #52665f; font-size: 11px; text-transform: uppercase; }
+  td button { font-size: 12px; padding: 4px 8px; margin-right: 4px; }
+  @media (max-width: 760px) { .layout { grid-template-columns: minmax(0, 1fr); gap: 0; } canvas { height: 190px; } }
+</style>
+</head>
+<body>
+<header><h1>Open Band <span>DEVELOPER / ANNOTATION</span></h1></header>
+<main>
+  <div class="bar">
+    <label>Audio WAV <input id="audioFile" type="file" accept="audio/wav,.wav"></label>
+    <label>Detector report <input id="reportFile" type="file" accept="application/json,.json" disabled></label>
+    <label>Annotations <input id="annotationFile" type="file" accept="application/json,.json" disabled></label>
+    <button id="save" disabled>Save annotations</button>
+  </div>
+  <div id="status" role="status">Open a WAV recording to begin.</div>
+  <div class="wave"><canvas id="wave" aria-label="Audio waveform; click to select a time"></canvas><div class="legend"><i>Manual annotation</i> &nbsp; <b>Detector emission</b></div></div>
+  <div class="controls">
+    <audio id="player" controls></audio>
+    <label>Window <select id="zoom"><option value="0">Full recording</option><option value="20">20 seconds</option><option value="10">10 seconds</option><option value="5">5 seconds</option><option value="1">1 second</option></select></label>
+    <label class="scroll">Position <input id="scroll" type="range" min="0" max="0" value="0" step="0.001"></label>
+    <span id="position">0.000 s</span>
+  </div>
+  <section class="comparison">
+    <h2>Comparison</h2>
+    <div class="form">
+      <label>Earliest emission (ms)<input id="earliest" type="number" step="1" value="0"></label>
+      <label>Latest emission (ms)<input id="latest" type="number" step="1" value="200"></label>
+      <label>Pitch tolerance (cents)<input id="tolerance" type="number" min="0" step="1" value="50"></label>
+      <label class="coverage"><input id="complete" type="checkbox"><span>Annotations cover recording</span></label>
+      <button id="saveComparison" type="button" disabled>Export comparison</button>
+    </div>
+    <p id="metrics" role="status">Open a detector report to compare against annotations.</p>
+  </section>
+  <div class="layout">
+    <section>
+      <h2>Annotations</h2>
+      <form id="noteForm" class="form">
+        <label>Onset (s)<input id="onset" type="number" min="0" step="0.001" required></label>
+        <label>Pitch (Hz)<input id="pitch" type="number" min="0.01" step="0.01" required></label>
+        <label>End (s, optional)<input id="end" type="number" min="0" step="0.001"></label>
+        <label>Certainty<select id="certainty"><option value="certain">Certain</option><option value="uncertain">Uncertain</option></select></label>
+        <button id="add" disabled>Add note</button><button type="button" class="secondary" id="cancel" hidden>Cancel edit</button>
+      </form>
+      <div class="table-wrap"><table><thead><tr><th>Onset</th><th>Pitch</th><th>End</th><th>Certainty</th><th>Result</th><th></th></tr></thead><tbody id="notes"></tbody></table></div>
+    </section>
+    <section>
+      <h2>Detector starts <span id="count"></span></h2>
+      <div class="table-wrap"><table><thead><tr><th>Emission</th><th>Pitch</th><th>Strength</th><th>Result</th></tr></thead><tbody id="detections"></tbody></table></div>
+    </section>
+  </div>
+</main>
+<script src="annotation-benchmark.js"></script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const ui = Object.fromEntries(["audioFile", "reportFile", "annotationFile", "save", "status", "wave", "player", "zoom", "scroll", "position", "noteForm", "onset", "pitch", "end", "certainty", "add", "cancel", "notes", "detections", "count", "earliest", "latest", "tolerance", "complete", "saveComparison", "metrics"].map(id => [id, byId(id)]));
+let audio = null, sourceName = "", audioUrl = null, report = null, notes = [], editing = null, cursor = 0, dirty = false, comparison = null;
+const setStatus = message => { ui.status.textContent = message; };
+const duration = () => audio ? audio.duration : 0;
+const windowLength = () => Math.min(duration(), Number(ui.zoom.value) || duration());
+const viewStart = () => Number(ui.scroll.value);
+const sameSource = data => data.source_name === sourceName && Number.isFinite(data.duration_seconds) && Math.abs(data.duration_seconds - duration()) < 0.01;
+/** Clamp the visible window after a recording or zoom change. AI_CODE */
+function updateScroll() {
+  ui.scroll.max = Math.max(0, duration() - windowLength());
+  ui.scroll.value = Math.min(Number(ui.scroll.value), Number(ui.scroll.max));
+}
+/** Draw the downmixed waveform and independent annotation and detector markers. AI_CODE */
+function renderWave() {
+  const canvas = ui.wave, context = canvas.getContext("2d"), width = canvas.clientWidth, height = canvas.clientHeight;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
+  context.setTransform(ratio, 0, 0, ratio, 0, 0); context.clearRect(0, 0, width, height);
+  if (!audio || !windowLength()) return;
+  const start = viewStart(), length = windowLength(), channels = Array.from({length: audio.numberOfChannels}, (_, index) => audio.getChannelData(index)), rate = audio.sampleRate;
+  context.strokeStyle = "#87b8a8"; context.lineWidth = 1; context.beginPath();
+  for (let x = 0; x < width; x++) {
+    const first = Math.floor((start + x / width * length) * rate);
+    const last = Math.min(channels[0].length, Math.max(first + 1, Math.floor((start + (x + 1) / width * length) * rate)));
+    let low = 0, high = 0;
+    for (let index = first; index < last; index++) { let sample = 0; for (const channel of channels) sample += channel[index]; sample /= channels.length; low = Math.min(low, sample); high = Math.max(high, sample); }
+    context.moveTo(x, height / 2 - high * height * 0.45); context.lineTo(x, height / 2 - low * height * 0.45);
+  }
+  context.stroke();
+  const marker = (time, color) => { if (time < start || time > start + length) return; const x = (time - start) / length * width; context.strokeStyle = color; context.beginPath(); context.moveTo(x, 0); context.lineTo(x, height); context.stroke(); };
+  if (report) for (const event of report.events) if (event.phase === "start") marker(event.sample / report.sample_rate, "#eead62");
+  for (const note of notes) marker(note.onset_seconds, "#77cfbe");
+  marker(cursor, "#ffffff");
+}
+/** Render the editable manual labels without changing detector output. AI_CODE */
+function renderNotes() {
+  ui.notes.replaceChildren();
+  notes.forEach((note, index) => {
+    const row = ui.notes.insertRow();
+    [note.onset_seconds.toFixed(3), note.pitch_hz.toFixed(2), note.end_seconds == null ? "-" : note.end_seconds.toFixed(3), note.certainty].forEach(value => { row.insertCell().textContent = value; });
+    row.insertCell().className = "comparison-result";
+    const actions = row.insertCell();
+    const edit = document.createElement("button"); edit.textContent = "Edit"; edit.className = "secondary"; edit.onclick = () => {
+      editing = index; ui.onset.value = note.onset_seconds; ui.pitch.value = note.pitch_hz; ui.end.value = note.end_seconds ?? ""; ui.certainty.value = note.certainty; ui.add.textContent = "Update note"; ui.cancel.hidden = false;
+    };
+    const remove = document.createElement("button"); remove.textContent = "Delete"; remove.className = "secondary"; remove.onclick = () => { notes.splice(index, 1); dirty = true; resetForm(); renderNotes(); };
+    actions.append(edit, remove);
+  });
+  renderComparison(); renderWave();
+}
+/** Reset the editor after adding, changing, or canceling a label. AI_CODE */
+function resetForm() { editing = null; ui.noteForm.reset(); ui.onset.value = cursor.toFixed(3); ui.add.textContent = "Add note"; ui.cancel.hidden = true; }
+/** Display detector starts at their recorded emission timestamps. AI_CODE */
+function renderReport() {
+  ui.detections.replaceChildren();
+  const starts = report ? report.events.filter(event => event.phase === "start") : [];
+  ui.count.textContent = `(${starts.length})`;
+  for (const event of starts) {
+    const row = ui.detections.insertRow();
+    [(event.sample / report.sample_rate).toFixed(3) + " s", event.pitch_hz.toFixed(2) + " Hz", event.strength.toFixed(2)].forEach(value => { row.insertCell().textContent = value; });
+    row.insertCell().className = "comparison-result";
+  }
+  renderComparison(); renderWave();
+}
+/** Recalculate comparison statistics without modifying the independent manual labels. AI_CODE */
+function renderComparison() {
+  comparison = null; ui.saveComparison.disabled = true;
+  for (const cell of document.querySelectorAll(".comparison-result")) cell.textContent = "-";
+  if (!report) { ui.metrics.textContent = "Open a detector report to compare against annotations."; return; }
+  const fields = [ui.earliest, ui.latest, ui.tolerance];
+  if (fields.some(field => field.value === "" || !field.validity.valid)) { ui.metrics.textContent = "Enter valid comparison thresholds."; return; }
+  try {
+    const thresholds = { earliestSeconds: Number(ui.earliest.value) / 1000, latestSeconds: Number(ui.latest.value) / 1000, pitchToleranceCents: Number(ui.tolerance.value) };
+    const result = compareAnnotations(notes, report.events, report.sample_rate, thresholds);
+    comparison = { version: 1, source_name: sourceName, duration_seconds: duration(), detector_instrument: report.instrument, annotations_cover_recording: ui.complete.checked, thresholds, notes, detector_events: report.events, detector_sample_rate: report.sample_rate, results: result };
+    ui.saveComparison.disabled = false;
+    const percent = value => value === null ? "n/a" : `${(value * 100).toFixed(1)}%`;
+    const meanDelay = result.matches.length ? `${(result.matches.reduce((sum, match) => sum + match.delaySeconds, 0) * 1000 / result.matches.length).toFixed(1)} ms` : "n/a";
+    const meanCents = result.matches.length ? `${(result.matches.reduce((sum, match) => sum + Math.abs(match.centsError), 0) / result.matches.length).toFixed(1)} cents` : "n/a";
+    ui.metrics.textContent = `${ui.complete.checked ? "Complete annotation" : "Provisional: annotation coverage not confirmed"} | Precision ${percent(result.precision)} | Recall ${percent(result.recall)} | Matched ${result.matches.length} | Missed ${result.missedNotes.length} | Unmatched starts ${result.unmatchedDetections.length} | Uncertain notes ${result.uncertainNotes} | Starts excluded by uncertainty ${result.ignoredDetections.length} | Mean emission delay ${meanDelay} | Mean absolute pitch error ${meanCents}`;
+    const noteCells = ui.notes.querySelectorAll(".comparison-result"), detectionCells = ui.detections.querySelectorAll(".comparison-result");
+    const starts = report.events.map((event, index) => ({ event, index })).filter(item => item.event.phase === "start");
+    const rowsByEvent = new Map(starts.map((item, index) => [item.index, index]));
+    notes.forEach((note, index) => { if (note.certainty === "uncertain") noteCells[index].textContent = "Uncertain"; });
+    result.missedNotes.forEach(index => { noteCells[index].textContent = "Missed"; });
+    result.unmatchedDetections.forEach(index => { detectionCells[rowsByEvent.get(index)].textContent = "Unmatched"; });
+    result.ignoredDetections.forEach(index => { detectionCells[rowsByEvent.get(index)].textContent = "Uncertain"; });
+    result.matches.forEach(match => {
+      const label = `Matched (${(match.delaySeconds * 1000).toFixed(0)} ms)`;
+      noteCells[match.noteIndex].textContent = label;
+      detectionCells[rowsByEvent.get(match.eventIndex)].textContent = label;
+    });
+  } catch (error) { ui.metrics.textContent = error.message; }
+}
+ui.audioFile.onchange = async () => {
+  const file = ui.audioFile.files[0]; if (!file) return;
+  if (dirty && !confirm("Discard unsaved annotations?")) { ui.audioFile.value = ""; return; }
+  try {
+    const context = new AudioContext();
+    let decoded;
+    try { decoded = await context.decodeAudioData(await file.arrayBuffer()); } finally { await context.close(); }
+    if (!decoded.duration) throw new Error("The recording is empty.");
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    audioUrl = URL.createObjectURL(file); ui.player.src = audioUrl; audio = decoded; sourceName = file.name;
+    report = null; notes = []; cursor = 0; dirty = false; ui.complete.checked = false; ui.scroll.value = 0; ui.reportFile.value = ""; ui.annotationFile.value = "";
+    for (const element of [ui.reportFile, ui.annotationFile, ui.save, ui.add]) element.disabled = false;
+    updateScroll(); resetForm(); renderNotes(); renderReport(); setStatus(`${sourceName} | ${duration().toFixed(3)} s | ${audio.numberOfChannels} channel(s)`);
+  } catch (error) { setStatus(`Could not open audio: ${error.message}`); }
+};
+ui.reportFile.onchange = async () => {
+  try {
+    const data = JSON.parse(await ui.reportFile.files[0].text());
+    if (data.version !== 1 || data.source_name !== sourceName || !Number.isInteger(data.sample_rate) || data.sample_rate <= 0 || !Number.isInteger(data.sample_count) || Math.abs(data.sample_count / data.sample_rate - duration()) >= 0.01 || !Array.isArray(data.events) || !data.events.every(event => Number.isFinite(event.sample) && event.sample >= 0 && event.sample <= data.sample_count && Number.isFinite(event.pitch_hz) && event.pitch_hz > 0 && Number.isFinite(event.strength) && ["start", "sustain", "end"].includes(event.phase))) throw new Error("Report does not match this WAV or has an invalid format.");
+    report = data; renderReport(); setStatus(`Detector: ${data.instrument}. Markers show emission time, not physical onset.`);
+  } catch (error) { setStatus(`Could not open report: ${error.message}`); }
+};
+ui.annotationFile.onchange = async () => {
+  if (dirty && !confirm("Discard unsaved annotations?")) { ui.annotationFile.value = ""; return; }
+  try {
+    const data = JSON.parse(await ui.annotationFile.files[0].text());
+    if (data.version !== 1 || !sameSource(data) || !Array.isArray(data.notes) || !data.notes.every(note => Number.isFinite(note.onset_seconds) && note.onset_seconds >= 0 && note.onset_seconds <= duration() && Number.isFinite(note.pitch_hz) && note.pitch_hz > 0 && (note.end_seconds == null || (Number.isFinite(note.end_seconds) && note.end_seconds >= note.onset_seconds && note.end_seconds <= duration())) && ["certain", "uncertain"].includes(note.certainty))) throw new Error("Annotations do not match this WAV or have an invalid format.");
+    notes = data.notes; dirty = false; ui.complete.checked = false; resetForm(); renderNotes(); setStatus(`Opened ${notes.length} annotations.`);
+  } catch (error) { setStatus(`Could not open annotations: ${error.message}`); }
+};
+ui.save.onclick = () => {
+  const blob = new Blob([JSON.stringify({ version: 1, source_name: sourceName, duration_seconds: duration(), notes }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = `${sourceName}.annotations.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  dirty = false; setStatus(`Downloaded ${notes.length} annotations.`);
+};
+ui.saveComparison.onclick = () => {
+  if (!comparison) return;
+  const blob = new Blob([JSON.stringify(comparison, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = `${sourceName}.comparison.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus("Downloaded comparison.");
+};
+ui.noteForm.onsubmit = event => {
+  event.preventDefault();
+  const onset = Number(ui.onset.value), pitch = Number(ui.pitch.value), end = ui.end.value === "" ? null : Number(ui.end.value);
+  if (!audio || !Number.isFinite(onset) || onset < 0 || onset > duration() || !Number.isFinite(pitch) || pitch <= 0 || (end !== null && (!Number.isFinite(end) || end < onset || end > duration()))) { setStatus("Enter a valid onset, positive pitch, and an end within the recording."); return; }
+  const note = { onset_seconds: onset, pitch_hz: pitch, end_seconds: end, certainty: ui.certainty.value };
+  if (editing === null) notes.push(note); else notes[editing] = note;
+  dirty = true; notes.sort((left, right) => left.onset_seconds - right.onset_seconds); resetForm(); renderNotes(); setStatus("Annotation updated.");
+};
+ui.cancel.onclick = resetForm;
+ui.wave.onclick = event => { if (!audio) return; const bounds = ui.wave.getBoundingClientRect(); cursor = Math.max(0, Math.min(duration(), viewStart() + (event.clientX - bounds.left) / bounds.width * windowLength())); ui.onset.value = cursor.toFixed(3); ui.player.currentTime = cursor; ui.position.textContent = `${cursor.toFixed(3)} s`; renderWave(); };
+ui.zoom.onchange = () => { updateScroll(); renderWave(); };
+ui.scroll.oninput = renderWave;
+[ui.earliest, ui.latest, ui.tolerance].forEach(element => element.addEventListener("input", renderComparison));
+ui.complete.addEventListener("change", renderComparison);
+window.addEventListener("resize", renderWave);
+window.addEventListener("beforeunload", event => { if (dirty) event.preventDefault(); });
+</script>
+</body>
+</html>

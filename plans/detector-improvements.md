@@ -53,6 +53,13 @@ game's implementation.
 The first milestone is an end-to-end workflow for playing a song in game,
 recording the performance, and manually annotating it while viewing its waveform.
 
+An initial offline developer tool can annotate WAVs and overlay exported detector
+events. Opt-in gameplay capture now saves bound audio slots separately and reports
+known loss, but its callback-based timing is approximate and MIDI is not captured.
+Verified alignment, chart references, and a complete in-game workflow remain outstanding.
+The annotation tool also provides an initial configurable note-onset comparison;
+held-out labeled recordings and the broader benchmark measurements remain outstanding.
+
 - [ ] Let the player opt in to recording before a song. Record selected audio
   inputs separately instead of mixing them, and preserve timestamped MIDI events
   for selected MIDI inputs.

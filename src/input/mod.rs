@@ -26,6 +26,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 // \/ AI_CODE \/
+mod take;
+use take::{ActiveTake, CaptureTap, TakeSession};
+pub(crate) use take::TakeRequest;
+// /\ AI_CODE /\
+
+// \/ AI_CODE \/
 pub(crate) const DEBUG_KEYBOARD_DEVICE: &str = "open-band:debug-keyboard";
 const DEBUG_SAMPLE_RATE: u32 = 44_100;
 const DEBUG_FRAME_SAMPLES: usize = 441;
@@ -335,6 +341,10 @@ impl InstrumentStream {
 /// AI_CODE
 pub(crate) enum RecordingCommand {    Start(Vec<usize>),
     Stop,
+    // \/ AI_CODE \/
+    StartTake(TakeRequest),
+    StopTake(Instant),
+    // /\ AI_CODE /\
 }
 
 /// Current recorder state displayed by the recorder screen.
@@ -452,14 +462,25 @@ pub(crate) struct AudioInput {
     pub(crate) instrument: Instrument,
     pub(crate) open_frequencies: Vec<f32>,
     pub(crate) sample_rate: u32,
+    // \/ AI_CODE \/
+    dropped_frames: Arc<AtomicU64>,
+    stream_errors: Arc<AtomicU64>,
+    capture_tap: CaptureTap,
+    // /\ AI_CODE /\
 }
 
 // \/ AI_CODE \/
+/// A callback's audio data and its arrival time on the host's monotonic clock. AI_CODE
+struct AudioFrame {
+    samples: Vec<f32>,
+    callback_at: Instant,
+}
+
 /// Source of audio blocks processed by the instrument worker. AI_CODE
 enum AudioInputSource {
     Device {
         _stream: cpal::Stream,
-        frames: Receiver<Vec<f32>>,
+        frames: Receiver<AudioFrame>,
     },
     Keyboard {
         next_frame: Instant,
@@ -703,6 +724,9 @@ pub(crate) fn spawn_instrument_thread(
     // Keep device ownership on a worker so real-time callbacks never block Bevy.
     thread::spawn(move || {
         if let Ok(path) = std::env::var(RECORDING_ENVIRONMENT_VARIABLE) {
+            // \/ AI_CODE \/
+            drop(recording_commands);
+            // /\ AI_CODE /\
             let slot = config
                 .slots
                 .iter()
@@ -727,6 +751,9 @@ pub(crate) fn spawn_instrument_thread(
         let mut streams = Vec::new();
         let mut midi_connections = Vec::new();
         let mut recorder: Option<(WavRecorder, String, Vec<usize>)> = None;
+        // \/ AI_CODE \/
+        let mut gameplay_take: Option<TakeSession> = None;
+        // /\ AI_CODE /\
 
         for (index, slot) in config.slots.iter().enumerate() {
             match slot.kind {
@@ -754,6 +781,9 @@ pub(crate) fn spawn_instrument_thread(
                             },
                             open_frequencies,
                             sample_rate: DEBUG_SAMPLE_RATE,
+                            dropped_frames: Arc::new(AtomicU64::new(0)),
+                            stream_errors: Arc::new(AtomicU64::new(0)),
+                            capture_tap: CaptureTap::default(),
                         });
                         continue;
                     }
@@ -788,7 +818,7 @@ pub(crate) fn spawn_instrument_thread(
             while let Ok(command) = recording_commands.try_recv() {
                 match command {
                     RecordingCommand::Start(armed_slots) => {
-                        if recorder.is_none() {
+                        if recorder.is_none() && gameplay_take.is_none() {
                             let active_slots = armed_slots
                                 .into_iter()
                                 .filter(|slot| {
@@ -824,6 +854,23 @@ pub(crate) fn spawn_instrument_thread(
                             }
                         }
                     }
+                    // \/ AI_CODE \/
+                    RecordingCommand::StartTake(request) => {
+                        if recorder.is_some() || gameplay_take.is_some() {
+                            recording_status.set(RecordingStatus::Error("Another recording is active.".into()));
+                        } else {
+                            match TakeSession::start(request, &streams, &config.slots, recording_status.clone()) {
+                                Ok(take) => {
+                                    gameplay_take = Some(take);
+                                }
+                                Err(error) => recording_status.set(RecordingStatus::Error(error)),
+                            }
+                        }
+                    }
+                    RecordingCommand::StopTake(at) => {
+                        if let Some(take) = gameplay_take.as_ref() { take.stop(at); }
+                    }
+                    // /\ AI_CODE /\
                 }
             }
             let mut stopping = false;
@@ -850,6 +897,8 @@ pub(crate) fn spawn_instrument_thread(
                                 *sample_index,
                             );
                             *sample_index += DEBUG_FRAME_SAMPLES as u64;
+                            let frame = AudioFrame { samples: frame, callback_at: now };
+                            input.capture_tap.publish(&frame);
                             Some(frame)
                         } else {
                             None
@@ -858,6 +907,7 @@ pub(crate) fn spawn_instrument_thread(
                 };
                 if let Some(frame) = frame {
                     // /\ AI_CODE /\
+                    let frame = frame.samples;
                     processed_frame = true;
                     if stop_receiver.try_recv().is_ok() {
                         stopping = true;
@@ -934,6 +984,13 @@ pub(crate) fn spawn_instrument_thread(
                 )));
                 recorder = None;
             }
+            // \/ AI_CODE \/
+            if gameplay_take.as_ref().is_some_and(TakeSession::is_finished) {
+                if let Some(take) = gameplay_take.take() {
+                    take.join(false);
+                }
+            }
+            // /\ AI_CODE /\
             if stopping {
                 if let Some((writer, path, _)) = recorder.take() {
                     let _ = writer.finalize();
@@ -955,9 +1012,26 @@ pub(crate) fn spawn_instrument_thread(
                 break;
             }
         }
+        // \/ AI_CODE \/
+        if let Some(take) = gameplay_take.take() {
+            take.join(true);
+        }
+        // /\ AI_CODE /\
         drop(output_stream);
     })
 }
+
+// \/ AI_CODE \/
+/// Finalize a take and expose incomplete capture or I/O failures to the UI. AI_CODE
+fn finish_gameplay_take(take: ActiveTake, interrupted: bool, status: &RecordingStatusHandle) {
+    let path = take.path();
+    match take.finish(interrupted) {
+        Ok(false) => status.set(RecordingStatus::Inactive(Some(path))),
+        Ok(true) => status.set(RecordingStatus::Error(format!("Incomplete gameplay take; see {path}/take.json"))),
+        Err(error) => status.set(RecordingStatus::Error(format!("Could not finalize gameplay take {path}: {error}"))),
+    }
+}
+// /\ AI_CODE /\
 
 /// Open one CPAL input and attach the onset/pitch callback.
 ///
@@ -980,7 +1054,14 @@ fn open_audio_input(
         .map_err(|error| error.to_string())?;
     let config = supported.config();
     let channels = config.channels as usize;
-    let error_callback = |error| eprintln!("audio input error: {error}");
+    let dropped_frames = Arc::new(AtomicU64::new(0));
+    let capture_tap = CaptureTap::default();
+    let stream_errors = Arc::new(AtomicU64::new(0));
+    let errors = stream_errors.clone();
+    let error_callback = move |error| {
+        errors.fetch_add(1, Ordering::Relaxed);
+        eprintln!("audio input error: {error}");
+    };
     let (frame_sender, frame_receiver) = sync_channel(256);
 
     let stream = match supported.sample_format() {
@@ -991,6 +1072,8 @@ fn open_audio_input(
             frame_sender.clone(),
             monitor_source.clone(),
             config.sample_rate,
+            dropped_frames.clone(),
+            capture_tap.clone(),
             error_callback,
         ),
         cpal::SampleFormat::I16 => build_audio_stream::<i16>(
@@ -1000,6 +1083,8 @@ fn open_audio_input(
             frame_sender.clone(),
             monitor_source.clone(),
             config.sample_rate,
+            dropped_frames.clone(),
+            capture_tap.clone(),
             error_callback,
         ),
         cpal::SampleFormat::I32 => build_audio_stream::<i32>(
@@ -1009,6 +1094,8 @@ fn open_audio_input(
             frame_sender.clone(),
             monitor_source.clone(),
             config.sample_rate,
+            dropped_frames.clone(),
+            capture_tap.clone(),
             error_callback,
         ),
         cpal::SampleFormat::U16 => build_audio_stream::<u16>(
@@ -1018,6 +1105,8 @@ fn open_audio_input(
             frame_sender,
             monitor_source,
             config.sample_rate,
+            dropped_frames.clone(),
+            capture_tap.clone(),
             error_callback,
         ),
         format => return Err(format!("unsupported sample format {format:?}")),
@@ -1045,6 +1134,9 @@ fn open_audio_input(
         instrument,
         open_frequencies,
         sample_rate: config.sample_rate,
+        dropped_frames,
+        stream_errors,
+        capture_tap,
     })
 }
 
@@ -1255,9 +1347,11 @@ fn build_audio_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     channels: usize,
-    sender: SyncSender<Vec<f32>>,
+    sender: SyncSender<AudioFrame>,
     monitor_source: Arc<MonitorSource>,
     sample_rate: u32,
+    dropped_frames: Arc<AtomicU64>,
+    capture_tap: CaptureTap,
     error_callback: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, cpal::Error>
 where
@@ -1267,6 +1361,7 @@ where
     device.build_input_stream(
         *config,
         move |data: &[T], _| {
+            let callback_at = Instant::now();
             let mono = data
                 .chunks(channels)
                 .map(|frame| {
@@ -1278,12 +1373,92 @@ where
                 })
                 .collect::<Vec<_>>();
             monitor_source.push(sample_rate, &mono);
-            let _ = sender.try_send(mono);
+            let frame = AudioFrame { samples: mono, callback_at };
+            capture_tap.publish(&frame);
+            enqueue_audio_frame(&sender, &dropped_frames, frame);
         },
         error_callback,
         None,
     )
 }
+
+// \/ AI_CODE \/
+/// Enqueue without blocking the audio callback and count discarded blocks. AI_CODE
+fn enqueue_audio_frame(sender: &SyncSender<AudioFrame>, dropped: &AtomicU64, frame: AudioFrame) {
+    if sender.try_send(frame).is_err() {
+        dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+/// Queue overflow is visible instead of silently losing an audio block. AI_CODE
+fn audio_queue_reports_dropped_frames() {
+    let (sender, receiver) = sync_channel(1);
+    let dropped = AtomicU64::new(0);
+    enqueue_audio_frame(&sender, &dropped, AudioFrame { samples: vec![0.1], callback_at: Instant::now() });
+    enqueue_audio_frame(&sender, &dropped, AudioFrame { samples: vec![0.2], callback_at: Instant::now() });
+    assert_eq!(receiver.try_recv().unwrap().samples, vec![0.1]);
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+/// A gameplay take preserves synthetic audio while the worker still emits notes. AI_CODE
+fn gameplay_take_records_while_detection_runs() {
+    let (sender, events) = std::sync::mpsc::channel();
+    let (diagnostic_sender, _diagnostics) = sync_channel(64);
+    let (recording_commands, recording_receiver) = std::sync::mpsc::channel();
+    let (stop_sender, stop_receiver) = std::sync::mpsc::channel();
+    let status = RecordingStatusHandle::new();
+    let keyboard = DebugKeyboardNotes::default();
+    let mut slot = InstrumentSlot::default_for(InstrumentKind::Strings);
+    slot.device = Some(DEBUG_KEYBOARD_DEVICE.into());
+    let worker = spawn_instrument_thread(
+        sender, diagnostic_sender, Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)),
+        keyboard.clone(), InputConfig { slots: vec![slot] }, InputLevels::new(1), MonitorMixer::new(1),
+        recording_receiver, status.clone(), stop_receiver,
+    );
+    let now = Instant::now();
+    recording_commands.send(RecordingCommand::StartTake(TakeRequest {
+        slots: vec![0], omitted_midi_slots: vec![], chart: serde_json::json!({"title":"worker test"}),
+        bindings: serde_json::json!([{"track_index":0,"slot_index":0}]), requested_at: now,
+        song_start: now + Duration::from_secs(1),
+    })).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let path = loop {
+        match status.get() {
+            RecordingStatus::Active(path) => break path,
+            RecordingStatus::Error(error) => panic!("start failed: {error}"),
+            _ if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => panic!("timed out waiting for recording"),
+        }
+    };
+    keyboard.0.store(34, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = events.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("detector event during recording");
+        if event.phase == NotePhase::Start { break; }
+    }
+    recording_commands.send(RecordingCommand::StopTake(Instant::now())).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match status.get() {
+            RecordingStatus::Inactive(Some(_)) => break,
+            RecordingStatus::Error(error) => panic!("take failed: {error}"),
+            _ if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => panic!("timed out finalizing take"),
+        }
+    }
+    stop_sender.send(()).unwrap();
+    worker.join().unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(PathBuf::from(&path).join("take.json")).unwrap()).unwrap();
+    assert_eq!(manifest["status"], "complete");
+    assert_eq!(manifest["tracks"][0]["source"], "synthetic_keyboard");
+    assert!(manifest["tracks"][0]["frames"].as_array().unwrap().len() > 1);
+    let mut wav = hound::WavReader::open(PathBuf::from(&path).join("slot-0.wav")).unwrap();
+    assert!(wav.samples::<f32>().any(|sample| sample.unwrap().abs() > 0.1));
+    fs::remove_dir_all(path).unwrap();
+}
+// /\ AI_CODE /\
 
 /// Read a mono 24-bit WAV file and feed it through the same detector as live audio.
 ///

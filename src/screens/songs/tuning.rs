@@ -115,7 +115,7 @@ pub(crate) fn setup_chart_tuning_check(mut commands: Commands, stream: Res<Instr
     ));
 }
 
-/// Advance only after all physical strings pass; Back always returns to song selection. AI_CODE
+/// Advance after verification or explicit override; Back returns to song selection. AI_CODE
 pub(crate) fn chart_tuning_check_system(
     mut navigation: MessageReader<InletEvent<NavigationMessage>>,
     stream: Res<InstrumentStream>,
@@ -125,13 +125,27 @@ pub(crate) fn chart_tuning_check_system(
     mut next_state: ResMut<NextState<AppState>>,
     mut text: Query<&mut Text, With<ChartEntity>>,
 ) {
-    if navigation
+    // \/ AI_CODE \/
+    let actions = navigation
         .read()
-        .any(|event| event.kind == NavigationMessage::Back)
+        .map(|event| &event.kind)
+        .collect::<Vec<_>>();
+    if actions
+        .iter()
+        .any(|action| **action == NavigationMessage::Back)
     {
         next_state.set(AppState::Songs);
         return;
     }
+    if actions
+        .iter()
+        .any(|action| **action == NavigationMessage::Select)
+    {
+        session.started_at = time.elapsed_secs() + 5.0;
+        next_state.set(AppState::ChartCountdown);
+        return;
+    }
+    // /\ AI_CODE /\
     if let Ok(events) = stream.events.lock() {
         for event in events
             .try_iter()
@@ -166,7 +180,12 @@ pub(crate) fn chart_tuning_check_system(
             })
             .collect::<Vec<_>>()
             .join("\n");
-        **text = format!("TUNING CHECK  //  {}\n\n{lines}", session.chart.title);
+        // \/ AI_CODE \/
+        **text = format!(
+            "TUNING CHECK  //  {}\n\n{lines}\n\nEnter: continue without verification    Esc: songs",
+            session.chart.title
+        );
+        // /\ AI_CODE /\
     }
 }
 
@@ -181,23 +200,106 @@ mod tests {
             strings: vec![StringCheck {
                 slot: 2,
                 label: "E1".into(),
-                expected_hz: 82.4,
+                expected_hz: 41.2,
                 passed: false,
                 stable_since: None,
                 last_seen: 0.0,
                 cents: None,
             }],
         };
-        check.observe(0, 82.4, NotePhase::Start, 0.0);
-        check.observe(2, 164.8, NotePhase::Start, 0.0);
+        check.observe(0, 41.2, NotePhase::Start, 0.0);
+        check.observe(2, 82.4, NotePhase::Start, 0.0);
         assert!(!check.ready());
-        check.observe(2, 82.4, NotePhase::Start, 1.0);
-        check.observe(2, 82.4, NotePhase::Sustain, 2.0);
+        check.observe(2, 41.2, NotePhase::Start, 1.0);
+        check.observe(2, 41.2, NotePhase::Sustain, 2.0);
         assert!(!check.ready());
         for moment in [2.2, 2.4, 2.7] {
-            check.observe(2, 82.4, NotePhase::Sustain, moment);
+            check.observe(2, 41.2, NotePhase::Sustain, moment);
         }
         assert!(check.ready());
         assert!(TuningCheck::default().ready());
+    }
+
+    /// Manual continuation starts a fresh count-in without passing strings; Back takes priority. AI_CODE
+    #[test]
+    fn tuning_check_can_continue_without_verifying_or_return_to_songs() {
+        for cancel in [false, true] {
+            let mut app = App::new();
+            app.add_plugins(bevy::state::app::StatesPlugin)
+                .insert_state(AppState::ChartTuningCheck)
+                .add_message::<InletEvent<NavigationMessage>>()
+                .add_systems(
+                    Update,
+                    chart_tuning_check_system.run_if(in_state(AppState::ChartTuningCheck)),
+                );
+            let chart: Chart = serde_json::from_str(
+                r#"{
+                "version": 1, "title": "Test", "resolution": 960,
+                "tempo_map": [{"start": 0, "bpm": 120.0}],
+                "time_signature_map": [{"start": 0, "numerator": 4, "denominator": 4}],
+                "tracks": []
+            }"#,
+            )
+            .unwrap();
+            app.insert_resource(Time::<()>::default());
+            app.insert_resource(InstrumentStream::test_stub());
+            app.insert_resource(ChartSession {
+                chart,
+                started_at: 1.0,
+                tuning_choice: TuningSetupChoice::KeepCurrent,
+                runtime_performance: Err(vec![]),
+            });
+            app.insert_resource(TuningCheck {
+                strings: vec![StringCheck {
+                    slot: 0,
+                    label: "E1".into(),
+                    expected_hz: 41.2,
+                    passed: false,
+                    stable_since: None,
+                    last_seen: 0.0,
+                    cents: None,
+                }],
+            });
+            app.world_mut().spawn((Text::new(""), ChartEntity));
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(8));
+            app.update();
+            let display = app
+                .world_mut()
+                .query_filtered::<&Text, With<ChartEntity>>()
+                .single(app.world())
+                .unwrap();
+            assert!(display.0.contains("Enter: continue without verification"));
+            app.world_mut().write_message(InletEvent {
+                player: 0,
+                kind: NavigationMessage::Select,
+                data: inlet::TriggerValue::Pressed(true),
+                duration: std::time::Duration::ZERO,
+            });
+            if cancel {
+                app.world_mut().write_message(InletEvent {
+                    player: 0,
+                    kind: NavigationMessage::Back,
+                    data: inlet::TriggerValue::Pressed(true),
+                    duration: std::time::Duration::ZERO,
+                });
+            }
+            app.update();
+            assert!(!app.world().resource::<TuningCheck>().ready());
+            assert_eq!(
+                app.world().resource::<ChartSession>().started_at,
+                if cancel { 1.0 } else { 13.0 }
+            );
+            app.update();
+            assert_eq!(
+                *app.world().resource::<State<AppState>>().get(),
+                if cancel {
+                    AppState::Songs
+                } else {
+                    AppState::ChartCountdown
+                }
+            );
+        }
     }
 }

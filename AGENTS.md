@@ -9,7 +9,11 @@
 - `src/model/mod.rs`: framework-independent chart, instrument, tuning, and percussion data.
 - `src/audio/mod.rs`: pure pitch estimation and pitch-to-lane mapping; no device or Bevy lifecycle code.
 - `src/audio/detector.rs`: stateful audio detectors and spectral analysis.
+- `src/detector_export.rs`: feature-gated offline WAV detector event export; `src/bin/detector-export.rs` provides its developer CLI.
+- `tools/annotation.html`: standalone local waveform and note annotation tool for developer WAV analysis.
+- `tools/annotation-benchmark.js`: independent note-to-detector comparison; `node --test tools/annotation-benchmark.test.js` runs its focused tests.
 - `src/input/mod.rs`: worker-owned event channel and CPAL/MIDI/recording input lifecycle.
+- `src/input/take.rs`: isolated gameplay audio take writers, callback timing, and completeness metadata.
 - `src/settings/mod.rs`: persisted settings, device configuration, and input slot models.
 - `src/screens/setup/mod.rs`: device selection, calibration, tuner, and latency screens.
 - `src/screens/navigation.rs`: instrument-driven navigation, latency tap routing, and shared mouse hover/click interaction for text menus.

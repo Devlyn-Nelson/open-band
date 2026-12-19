@@ -1,0 +1,219 @@
+{
+  "version": 1,
+  "title": "Iron Man",
+  "resolution": 960,
+  "tempo_map": [
+    {
+      "start": 0,
+      "bpm": 66.0
+    }
+  ],
+  "time_signature_map": [
+    {
+      "start": 0,
+      "numerator": 4,
+      "denominator": 4
+    }
+  ],
+  "tempo_text": [],
+  "expressions": [],
+  "structure": [],
+  "tracks": [
+    {
+      "name": "Bass",
+      "kind": "strings",
+      "tuning": {
+        "strings": [
+          "E1",
+          "A1",
+          "D2",
+          "G2"
+        ]
+      },
+      "kit": null,
+      "vocal_range": null,
+      "clef": null,
+      "key_signature": {
+        "fifths": 1,
+        "mode": "minor"
+      },
+      "capo": null,
+      "notes": [
+        {
+          "id": "event-000001",
+          "start": 3840,
+          "length": 4,
+          "performance": {
+            "preferred_string": 0
+          },
+          "note": 35
+        },
+        {
+          "id": "event-000002",
+          "start": 4800,
+          "length": 4,
+          "performance": {
+            "preferred_string": 1
+          },
+          "note": 38
+        },
+        {
+          "id": "event-000003",
+          "start": 5760,
+          "length": 8,
+          "articulations": [
+            "staccato"
+          ],
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 5
+          },
+          "note": 38
+        },
+        {
+          "id": "event-000004",
+          "start": 6240,
+          "length": 8,
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 7
+          },
+          "note": 40,
+          "spelling": {
+            "step": "E",
+            "alter": 0,
+            "octave": 2
+          }
+        },
+        {
+          "id": "event-000005",
+          "start": 6720,
+          "length": 4,
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 7
+          },
+          "note": 40,
+          "spelling": {
+            "step": "E",
+            "alter": 0,
+            "octave": 2
+          }
+        },
+        {
+          "id": "event-000006",
+          "start": 7680,
+          "length": 16,
+          "performance": {
+            "preferred_string": 2
+          },
+          "note": 43
+        },
+        {
+          "id": "event-000007",
+          "start": 7920,
+          "length": 16,
+          "performance": {},
+          "note": 42
+        },
+        {
+          "id": "paste-event-000001",
+          "start": 8160,
+          "length": 16,
+          "performance": {
+            "preferred_string": 2
+          },
+          "note": 43
+        },
+        {
+          "id": "paste-event-000002",
+          "start": 8400,
+          "length": 16,
+          "performance": {},
+          "note": 42
+        },
+        {
+          "id": "paste-event-000003",
+          "start": 8640,
+          "length": 16,
+          "performance": {
+            "preferred_string": 2
+          },
+          "note": 43
+        },
+        {
+          "id": "paste-event-000004",
+          "start": 8880,
+          "length": 16,
+          "performance": {},
+          "note": 42
+        },
+        {
+          "id": "event-000008",
+          "start": 9120,
+          "length": 8,
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 5
+          },
+          "note": 38,
+          "spelling": {
+            "step": "D",
+            "alter": 0,
+            "octave": 2
+          }
+        },
+        {
+          "id": "event-000009",
+          "start": 9600,
+          "length": 8,
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 5
+          },
+          "note": 38,
+          "spelling": {
+            "step": "D",
+            "alter": 0,
+            "octave": 2
+          }
+        },
+        {
+          "id": "event-000010",
+          "start": 10080,
+          "length": 8,
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 7
+          },
+          "note": 40,
+          "spelling": {
+            "step": "E",
+            "alter": 0,
+            "octave": 2
+          }
+        },
+        {
+          "id": "event-000011",
+          "start": 10560,
+          "length": 4,
+          "performance": {
+            "preferred_string": 1,
+            "preferred_fret": 7
+          },
+          "note": 40,
+          "spelling": {
+            "step": "E",
+            "alter": 0,
+            "octave": 2
+          }
+        }
+      ],
+      "ties": [],
+      "slurs": [],
+      "phrases": [],
+      "star_power_phrases": [],
+      "lyric_verses": []
+    }
+  ]
+}
