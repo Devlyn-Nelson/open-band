@@ -515,6 +515,7 @@ struct BassDetector {
     open_frequencies: Vec<f32>,
     mono: AudioOnsetDetector,
     strings_detector: BassStringDetector,
+    mono_handoff: Option<(f32, f32)>,
 }
 
 impl BassDetector {
@@ -525,10 +526,12 @@ impl BassDetector {
                 sample_rate,
                 min_pitch_hz: 30.0,
                 max_pitch_hz: 500.0,
+                initial_confirmation_windows: 2,
                 ..Default::default()
             },
             strings_detector: BassStringDetector::new(sample_rate, open_frequencies.clone()),
             open_frequencies,
+            mono_handoff: None,
         }
     }
 
@@ -542,8 +545,26 @@ impl BassDetector {
             .active_pitch_hz
             .map(|pitch| string_lane(&self.open_frequencies, pitch));
         let mut events = self.strings_detector.detect(samples.into_iter(), mono_lane);
-        // End a fallback before publishing a mono start that may have the same pitch.
-        events.extend(mono_events);
+        for mut event in mono_events {
+            if event.phase == NotePhase::Start {
+                if let Some(index) = events.iter().position(|fallback| {
+                    fallback.phase == NotePhase::End
+                        && fallback.duration_secs <= 0.2
+                        && (event.pitch_hz / fallback.pitch_hz).log2().abs() <= 50.0 / 1200.0
+                }) {
+                    let fallback = events.remove(index);
+                    self.mono_handoff = Some((fallback.pitch_hz, fallback.duration_secs));
+                    continue;
+                }
+            } else if let Some((pitch, duration)) = self.mono_handoff {
+                event.pitch_hz = pitch;
+                event.duration_secs += duration;
+                if event.phase == NotePhase::End {
+                    self.mono_handoff = None;
+                }
+            }
+            events.push(event);
+        }
         events
     }
 }
@@ -593,6 +614,7 @@ impl BassStringDetector {
         samples: impl Iterator<Item = f32>,
         mono_lane: Option<usize>,
     ) -> Vec<DetectedNote> {
+        const MIN_FUNDAMENTAL_FRACTION: f32 = 0.1;
         self.samples.extend(samples);
         if self.samples.len() < 4096 {
             return Vec::new();
@@ -605,13 +627,18 @@ impl BassStringDetector {
         let level =
             (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt();
         self.last_level = level;
-        let energies = self
+        let evidence = self
             .targets
             .iter()
             .map(|frequency| {
-                harmonic_energy(&window, self.sample_rate, *frequency) / window.len() as f32
+                let fundamental = target_frequency_energy(&window, self.sample_rate, *frequency);
+                let total = fundamental + (2..=4).map(|harmonic| {
+                    target_frequency_energy(&window, self.sample_rate, *frequency * harmonic as f32)
+                }).sum::<f32>();
+                (fundamental / window.len() as f32, total / window.len() as f32)
             })
             .collect::<Vec<_>>();
+        let energies = evidence.iter().map(|(_, total)| *total).collect::<Vec<_>>();
         self.last_energies = energies.clone();
         for (baseline, energy) in self.baseline.iter_mut().zip(&energies) {
             if *energy < *baseline {
@@ -636,6 +663,7 @@ impl BassStringDetector {
             })
             .max_by(|(_, (left, _)), (_, (right, _))| left.total_cmp(right))
             .map(|(lane, _)| lane)
+            .filter(|lane| evidence[*lane].0 >= energies[*lane] * MIN_FUNDAMENTAL_FRACTION)
             .filter(|lane| Some(*lane) != mono_lane);
 
         let mut events = Vec::new();
@@ -730,6 +758,41 @@ fn bass_string_fallback_releases_on_change_and_silence() {
 }
 
 #[test]
+/// An octave-higher tone must not trigger the lower open string. AI_CODE
+fn bass_fallback_requires_fundamental_evidence() {
+    let sample_rate = 48_000.0;
+    for (frequency, expect_open) in [(41.203, true), (82.406, false)] {
+        let mut detector = BassStringDetector::new(sample_rate, vec![41.203]);
+        let mut starts = Vec::new();
+        for block in 0..8 {
+            let samples = (0..2048).map(|index| {
+                0.2 * (TAU * frequency * (block * 2048 + index) as f32 / sample_rate).sin()
+            });
+            starts.extend(detector.detect(samples, None).into_iter()
+                .filter(|event| event.phase == NotePhase::Start));
+        }
+        assert_eq!(!starts.is_empty(), expect_open, "tone {frequency} Hz");
+    }
+}
+
+#[test]
+/// A real open string with a stronger second harmonic remains detectable. AI_CODE
+fn bass_fallback_accepts_harmonic_rich_open_note() {
+    let sample_rate = 48_000.0;
+    let mut detector = BassStringDetector::new(sample_rate, vec![41.203]);
+    let mut starts = Vec::new();
+    for block in 0..8 {
+        let samples = (0..2048).map(|index| {
+            let phase = TAU * 41.203 * (block * 2048 + index) as f32 / sample_rate;
+            0.05 * phase.sin() + 0.2 * (2.0 * phase).sin()
+        });
+        starts.extend(detector.detect(samples, None).into_iter()
+            .filter(|event| event.phase == NotePhase::Start));
+    }
+    assert_eq!(starts.len(), 1);
+}
+
+#[test]
 /// Mono ownership ends an existing fallback and blocks duplicate open-string starts. AI_CODE
 fn bass_string_fallback_yields_to_mono_lane() {
     let sample_rate = 44_100.0;
@@ -746,6 +809,56 @@ fn bass_string_fallback_yields_to_mono_lane() {
         vec![NotePhase::Start, NotePhase::End]
     );
     assert_eq!(detector.active_lane, None);
+}
+
+#[test]
+/// A same-pitch fallback-to-mono handoff must not retrigger the note. AI_CODE
+fn bass_handoff_preserves_one_note_lifecycle() {
+    let sample_rate = 48_000.0;
+    let mut detector = BassDetector::new(vec![41.203, 55.0, 73.416, 97.999], sample_rate);
+    detector.strings_detector.active_lane = Some(2);
+    let mut events = Vec::new();
+    for block in 0..12 {
+        let samples = (0..2048).map(|index| {
+            if block < 6 {
+                0.2 * (TAU * 73.416 * (block * 2048 + index) as f32 / sample_rate).sin()
+            } else {
+                0.0
+            }
+        });
+        events.extend(detector.detect(samples));
+    }
+    assert_eq!(events.iter().filter(|event| event.phase == NotePhase::Start).count(), 0);
+    assert!(events.iter().any(|event| event.phase == NotePhase::Sustain));
+    assert!(events.iter().filter(|event| event.phase == NotePhase::Sustain)
+        .all(|event| (event.pitch_hz - 73.416).abs() < 0.01));
+    let endings = events.iter().filter(|event| event.phase == NotePhase::End).collect::<Vec<_>>();
+    assert_eq!(endings.len(), 1);
+    assert!((endings[0].pitch_hz - 73.416).abs() < 0.01);
+    assert!(endings[0].duration_secs > 0.2);
+}
+
+#[test]
+/// Distinct pitches and long-lived fallback notes remain separate starts. AI_CODE
+fn bass_handoff_keeps_distinct_notes() {
+    let sample_rate = 48_000.0;
+    for (frequency, elapsed_samples) in [(82.41, 0), (73.416, 12_000)] {
+        let mut detector = BassDetector::new(vec![41.203, 55.0, 73.416, 97.999], sample_rate);
+        detector.strings_detector.active_lane = Some(2);
+        detector.strings_detector.processed_samples = elapsed_samples;
+        let mut events = Vec::new();
+        for block in 0..4 {
+            let samples = (0..2048).map(|index| {
+                0.2 * (TAU * frequency * (block * 2048 + index) as f32 / sample_rate).sin()
+            });
+            events.extend(detector.detect(samples));
+        }
+        let fallback_end = events.iter().position(|event| event.phase == NotePhase::End
+            && (event.pitch_hz - 73.416).abs() < 0.01).unwrap();
+        let mono_start = events.iter().position(|event| event.phase == NotePhase::Start
+            && (event.pitch_hz / frequency).log2().abs() < 50.0 / 1200.0).unwrap();
+        assert!(fallback_end < mono_start, "frequency={frequency}, elapsed={elapsed_samples}");
+    }
 }
 
 /// AI_CODE
@@ -768,15 +881,6 @@ fn target_frequency_energy(samples: &[f32], sample_rate: f32, frequency: f32) ->
 }
 
 /// AI_CODE
-fn harmonic_energy(samples: &[f32], sample_rate: f32, fundamental_hz: f32) -> f32 {
-    (1..=4)
-        .map(|harmonic| {
-            target_frequency_energy(samples, sample_rate, fundamental_hz * harmonic as f32)
-        })
-        .sum()
-}
-
-/// AI_CODE
 #[derive(Default)]
 pub(crate) struct AudioOnsetDetector {
     pub(crate) average: f32,
@@ -791,6 +895,9 @@ pub(crate) struct AudioOnsetDetector {
     pub(crate) last_pitch_confidence: f32,
     pub(crate) pending_pitch_hz: Option<f32>,
     pub(crate) pending_pitch_count: usize,
+    pub(crate) initial_confirmation_windows: usize,
+    pub(crate) pending_initial_pitch_hz: Option<f32>,
+    pub(crate) pending_initial_count: usize,
     pub(crate) sample_rate: f32,
     pub(crate) samples: Vec<f32>,
     pub(crate) last_window: Vec<f32>,
@@ -877,13 +984,37 @@ impl AudioOnsetDetector {
             self.pending_pitch_count = 0;
             false
         };
-        let initial_attack = self.active_pitch_hz.is_none() && level > self.average * 1.15;
+        let initial_candidate = self.active_pitch_hz.is_none() && level > self.average * 1.15
+            && level > minimum_level && ready;
+        let initial_attack = if initial_candidate {
+            if let Some(pitch) = pitch_hz {
+                if self.pending_initial_pitch_hz.is_some_and(|pending|
+                    (pitch / pending).log2().abs() <= 80.0 / 1200.0)
+                {
+                    self.pending_initial_count += 1;
+                } else {
+                    self.pending_initial_pitch_hz = Some(pitch);
+                    self.pending_initial_count = 1;
+                }
+                self.pending_initial_count >= self.initial_confirmation_windows.max(1)
+            } else {
+                self.pending_initial_pitch_hz = None;
+                self.pending_initial_count = 0;
+                false
+            }
+        } else {
+            self.pending_initial_pitch_hz = None;
+            self.pending_initial_count = 0;
+            false
+        };
         if level > minimum_level && ready && (initial_attack || confirmed_pitch_change) {
-            self.last_event_sample = Some(self.processed_samples);
             if let Some(pitch_hz) = pitch_hz {
+                self.last_event_sample = Some(self.processed_samples);
                 self.last_pitch_hz = Some(pitch_hz);
                 self.pending_pitch_hz = None;
                 self.pending_pitch_count = 0;
+                self.pending_initial_pitch_hz = None;
+                self.pending_initial_count = 0;
                 Some(((level * 4.0).clamp(0.15, 1.0), pitch_hz, self.noise_floor))
             } else {
                 None
@@ -971,6 +1102,72 @@ fn quiet_five_string_low_b_onset_is_detected() {
         detector.detect(samples.into_iter()).is_some(),
         "quiet five-string low B should pass the input gate"
     );
+}
+
+#[test]
+/// Bass onset confirmation preserves genuine low-B notes. AI_CODE
+fn bass_confirmation_accepts_low_b() {
+    let sample_rate = 48_000.0;
+    let mut detector = BassDetector::new(vec![30.87, 41.20, 55.0, 73.416, 98.0], sample_rate);
+    let tone = (0..6144).map(|index| 0.02 * (TAU * 30.87 * index as f32 / sample_rate).sin())
+        .collect::<Vec<_>>();
+    assert!(detector.mono.detect_with_duration(tone[..4096].iter().copied()).is_empty());
+    let events = detector.mono.detect_with_duration(tone[4096..].iter().copied());
+    let start = events.iter().find(|event| event.phase == NotePhase::Start)
+        .expect("a stable low B should be detected");
+    assert!((start.pitch_hz - 30.87).abs() < 1.0);
+}
+
+#[test]
+/// A bass onset following rejected noise still passes pitch confirmation. AI_CODE
+fn bass_confirmation_accepts_tone_after_noise() {
+    let mut detector = BassDetector::new(vec![41.203, 55.0, 73.416, 97.999], 48_000.0);
+    let mut state = 17_u32;
+    let noise = (0..4096).map(|_| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((state >> 8) as f32 / 16_777_216.0 - 0.5) * 0.2
+    });
+    assert!(detector.mono.detect_with_duration(noise).is_empty());
+    assert_eq!(detector.mono.last_event_sample, None);
+    let mut starts = Vec::new();
+    for block in 0..3 {
+        let tone = (0..2048).map(|index| {
+            0.1 * (TAU * 82.41 * (block * 2048 + index) as f32 / 48_000.0).sin()
+        });
+        starts.extend(detector.mono.detect_with_duration(tone).into_iter()
+            .filter(|event| event.phase == NotePhase::Start));
+    }
+    assert_eq!(starts.len(), 1);
+    assert!((starts[0].pitch_hz - 82.41).abs() < 1.0);
+}
+
+#[test]
+/// A rejected noisy window must not delay a later valid onset. AI_CODE
+fn unconfident_attack_does_not_consume_debounce() {
+    let mut detector = AudioOnsetDetector {
+        sample_rate: 48_000.0,
+        min_pitch_hz: 30.0,
+        max_pitch_hz: 500.0,
+        ..Default::default()
+    };
+    let mut state = 17_u32;
+    let noise = (0..4096).map(|_| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((state >> 8) as f32 / 16_777_216.0 - 0.5) * 0.2
+    });
+    assert!(detector.detect(noise).is_none());
+    assert!(detector.last_pitch_confidence < CONFIDENT_PITCH_THRESHOLD);
+    assert_eq!(detector.last_event_sample, None);
+    let mut onset = None;
+    for block in 0..2 {
+        let tone = (0..2048).map(|index| {
+            0.1 * (TAU * 82.41 * (block * 2048 + index) as f32 / 48_000.0).sin()
+        });
+        onset = onset.or_else(|| detector.detect(tone));
+    }
+    let (_, pitch, _) = onset.expect("a valid tone should not be delayed by a rejected onset");
+    assert!((pitch - 82.41).abs() < 1.0, "detected pitch: {pitch}");
+    assert!(detector.last_event_sample.is_some());
 }
 
 #[test]
@@ -1085,6 +1282,34 @@ fn pitch_to_beadg_string(pitch_hz: f32) -> Option<usize> {
         hz if (hz - 196.00).abs() < 1.0 => Some(0),
         _ => None,
     }
+}
+
+#[test]
+/// A G-first recording must not begin with a spurious low note. AI_CODE
+fn bass_open_g_recording_starts_on_g() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/recordings/open-gdaeb.wav");
+    let mut reader = hound::WavReader::open(path).expect("bass recording should open");
+    let spec = reader.spec();
+    assert_eq!(spec.channels, 1);
+    let scale = 2.0_f32.powi(i32::from(spec.bits_per_sample) - 1);
+    let mut detector = AudioDetector::new(
+        InstrumentKind::Strings,
+        &[30.87, 41.20, 55.00, 73.42, 98.00],
+        DetectorProfile::PerString,
+        spec.sample_rate as f32,
+    );
+    let mut first_start = None;
+    for sample in reader.samples::<i32>() {
+        let value = sample.expect("bass sample should decode") as f32 / scale;
+        first_start = detector.detect(std::iter::once(value)).into_iter()
+            .find(|event| event.phase == NotePhase::Start);
+        if first_start.is_some() {
+            break;
+        }
+    }
+    let pitch = first_start.expect("recording should contain a start").pitch_hz;
+    assert!((pitch - 98.0).abs() < 2.0, "first start was {pitch} Hz");
 }
 
 #[test]

@@ -82,6 +82,28 @@ held-out labeled recordings and the broader benchmark measurements remain outsta
 
 ### 2. Benchmark and improve detection
 
+An initial annotated Iron Man bass take exposed duplicate fallback-to-mono starts
+and octave-low estimates. A short same-pitch handoff now preserves one note
+lifecycle. On this single tuning take, with a 0-200 ms window and 50-cent pitch
+tolerance, starts fell from 30 to 25 while matches remained 9 of 15; provisional
+precision rose from 30% to 36% and recall stayed at 60%. This is not a held-out
+evaluation. Octave errors, late detections, and repeated-note behavior remain
+open, and a short same-pitch retrigger could still be mistaken for a handoff.
+Rejected unconfident onsets no longer start the mono detector's debounce timer.
+The per-string mono path also requires two consistent initial pitch windows;
+this rejects a transient false start in an existing G-first bass recording, at
+the cost of one analysis hop (about 43 ms at 48 kHz). On the same Iron Man take,
+the 200 ms comparison improved from 9 matches and 25 starts to 12 matches and 19
+starts; at 250 ms, matches decreased from 13 to 12. Seven unmatched starts still
+remain, including low fallback pitches. The broader ignored bass fixture check
+still reports its seven existing failing recordings. These results are not
+held-out evaluation and short/repeated notes and other instruments need testing.
+The open-string fallback now requires its fundamental-frequency energy to be at
+least 10% of its summed harmonic energy. On the same take, starts fell from 19
+to 18 with the same 12 matches in the 200 ms comparison. The ignored recording
+check continues to report the same seven failing fixtures. This can miss notes
+with very weak fundamentals; validate on held-out instruments and recordings.
+
 - [ ] Use annotated takes and existing recordings to measure note precision and
   recall, false notes during silence and ringing, pitch and octave errors,
   repeated-note misses, attack timing error, and detection latency.

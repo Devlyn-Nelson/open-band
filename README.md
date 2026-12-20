@@ -20,8 +20,8 @@ The current project is an input and gameplay prototype. It proves the real-time 
 - Monophonic YIN-style tracking retained for vocals, with note start, sustain, and release events.
 - Note-duration events report elapsed playing time in seconds for tracked notes.
 - Adaptive low-level onset gating for quieter plucks.
-- Confidence-gated pitch estimation: low-confidence YIN reads are rejected instead of reported as notes.
-- A dedicated per-string energy tracker supplements the general YIN detector for open-string navigation, so a fresh pluck can register while another string is still ringing. It shares the normalized event stream, but suppresses open-string guesses on the lane already tracked by YIN (including held fretted notes). Its fallback notes send matching release events when the winning string changes, mono tracking takes over, or the signal falls silent.
+- Confidence-gated pitch estimation: low-confidence YIN reads are rejected without starting the onset debounce interval. Per-string mono tracking confirms an initial pitch across two analysis windows, adding one hop of delay to reduce transient false starts.
+- A dedicated per-string energy tracker supplements the general YIN detector for open-string navigation, so a fresh pluck can register while another string is still ringing. It shares the normalized event stream, but suppresses open-string guesses on the lane already tracked by YIN (including held fretted notes). Fallback candidates require some fundamental-frequency energy to reduce false starts from higher harmonics; very weak fundamentals may be missed. When mono tracking takes over a short, closely matching fallback note, the detector continues its existing note lifecycle instead of emitting a second start. Other fallback notes send matching release events when the winning string changes or the signal falls silent.
 - Pitch-to-lane mapping for strings and vocals.
 - MIDI drum note mapping to gameplay lanes.
 - Calibration tuners with open-string feedback for strings and nearest-note/cents feedback for voice.
