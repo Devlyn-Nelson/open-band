@@ -22,7 +22,7 @@ use crate::{
     audio::pitch_to_lane,
     input::InstrumentStream,
     model::InstrumentKind,
-    screens::{DeviceSelection, LatencyCalibration},
+    screens::{DeviceSelection, LatencyCalibration, PersistentSettings},
 };
 
 /// AI_CODE
@@ -380,8 +380,12 @@ pub fn system_note_to_navigation(
     stream: Option<Res<InstrumentStream>>,
     state: Res<State<AppState>>,
     selected_devices: Res<DeviceSelection>,
+    settings: Res<PersistentSettings>,
     mut nav_writer: MessageWriter<InletEvent<NavigationMessage>>,
 ) {
+    if !settings.instrument_navigation_enabled {
+        return;
+    }
     let Some(stream) = stream else {
         return;
     };

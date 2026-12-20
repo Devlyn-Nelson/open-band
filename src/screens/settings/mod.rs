@@ -99,6 +99,8 @@ pub(crate) struct PersistentSettings {
     pub(crate) sheet_pixels_per_beat: u16,
     #[serde(default = "default_sheet_beat_divisions")]
     pub(crate) sheet_beat_divisions: u8,
+    #[serde(default = "default_instrument_navigation_enabled")]
+    pub(crate) instrument_navigation_enabled: bool,
 }
 
 impl Default for PersistentSettings {
@@ -108,6 +110,7 @@ impl Default for PersistentSettings {
             latency_ms: None,
             sheet_pixels_per_beat: default_sheet_pixels_per_beat(),
             sheet_beat_divisions: default_sheet_beat_divisions(),
+            instrument_navigation_enabled: default_instrument_navigation_enabled(),
         }
     }
 }
@@ -126,24 +129,34 @@ fn default_sheet_beat_divisions() -> u8 {
     4
 }
 
+/// Instrument notes participate in menu navigation by default for existing and new users.
+///
+/// AI_CODE
+fn default_instrument_navigation_enabled() -> bool {
+    true
+}
+
 #[test]
-/// Sheet density is user-level persisted data and older settings files receive its default.
+/// Sheet density and instrument navigation are user-level persisted data; older settings receive defaults.
 ///
 /// AI_CODE
 fn sheet_density_setting_defaults_and_round_trips() {
     let legacy: PersistentSettings = serde_json::from_str(r#"{"slots":[]}"#).unwrap();
     assert_eq!(legacy.sheet_pixels_per_beat, 90);
     assert_eq!(legacy.sheet_beat_divisions, 4);
+    assert!(legacy.instrument_navigation_enabled);
 
     let settings = PersistentSettings {
         sheet_pixels_per_beat: 150,
         sheet_beat_divisions: 3,
+        instrument_navigation_enabled: false,
         ..PersistentSettings::default()
     };
     let encoded = serde_json::to_string(&settings).unwrap();
     let decoded: PersistentSettings = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded.sheet_pixels_per_beat, 150);
     assert_eq!(decoded.sheet_beat_divisions, 3);
+    assert!(!decoded.instrument_navigation_enabled);
 }
 
 #[derive(Component)]
@@ -514,6 +527,10 @@ pub(crate) fn device_selection_input(
     {
         selection.focus = option;
     }
+    if clicked == Some(selection.slots.len()) {
+        settings.instrument_navigation_enabled = !settings.instrument_navigation_enabled;
+        save_settings(&settings);
+    }
     // /\ AI_CODE /\
     if keyboard.just_pressed(KeyCode::KeyN) {
         selection
@@ -555,6 +572,10 @@ pub(crate) fn device_selection_input(
     if keyboard.just_pressed(KeyCode::BracketRight) {
         cycle_slot_tuning(&mut selection, 1);
         cycle_slot_kit(&mut selection, 1);
+    }
+    if keyboard.just_pressed(KeyCode::KeyI) {
+        settings.instrument_navigation_enabled = !settings.instrument_navigation_enabled;
+        save_settings(&settings);
     }
     // /\ AI_CODE /\
 }
@@ -742,6 +763,7 @@ pub(crate) fn commit_device_selection(
 /// AI_CODE
 pub(crate) fn device_selection_display(
     selection: Res<DeviceSelection>,
+    settings: Res<PersistentSettings>,
     mut text: Query<(&mut Text, &mut MenuMouse), With<DeviceSelectionText>>,
 ) {
     let Ok((mut text, mut menu_mouse)) = text.single_mut() else {
@@ -750,9 +772,14 @@ pub(crate) fn device_selection_display(
     // Each slot renders as an option line, a device line, and a blank spacer line
     // starting at text line 2; the first two text lines count toward the slot.
     let mut option_lines = vec![None, None];
-    for index in 0..selection.slots.len() {
-        option_lines.extend([Some(index), Some(index), None]);
+    if selection.slots.is_empty() {
+        option_lines.extend([None, None]);
+    } else {
+        for index in 0..selection.slots.len() {
+            option_lines.extend([Some(index), Some(index), None]);
+        }
     }
+    option_lines.extend([Some(selection.slots.len()), None]);
     menu_mouse.set_lines(option_lines);
     let mut slot_lines = String::new();
     for (index, slot) in selection.slots.iter().enumerate() {
@@ -784,9 +811,11 @@ pub(crate) fn device_selection_display(
     if selection.slots.is_empty() {
         slot_lines.push_str("  (no instrument slots configured; press N to add one)\n\n");
     }
+    let navigation_state = if settings.instrument_navigation_enabled { "ON" } else { "OFF" };
     *text = Text::new(format!(
         "OPEN BAND  //  INPUT DEVICES\n\n\
         {slot_lines}\
+        INSTRUMENT NAVIGATION: {navigation_state}  (I: toggle)\n\n\
         Up/Down: focus slot     Left/Right: choose device\n\
         N: add slot     X: remove focused slot     K: cycle slot kind\n\
         [: previous tuning/kit     ]: next tuning/kit     P: detector profile (Strings only)\n\
